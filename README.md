@@ -37,10 +37,14 @@ The lockfile pins installed versions. `.npmrc` enables legacy peer resolution be
 ```sh
 docker pull ghcr.io/seancheung/harmonia-web-player:latest
 docker run -d --name harmonia-web-player --restart unless-stopped \
-  -p 8080:80 ghcr.io/seancheung/harmonia-web-player:latest
+  --network harmonia -p 8080:80 \
+  -e API_UPSTREAM=http://harmonia-server:8090 \
+  ghcr.io/seancheung/harmonia-web-player:latest
 ```
 
-Open `http://localhost:8080`, configure the server URL in Settings, and allow this origin on the server. The image serves static files with Nginx and falls back to `index.html` for TanStack Router deep links. It intentionally does not assume the backend repository, container name or deployment network. A same-origin `/api` reverse proxy can be added to `nginx.conf` for a particular deployment.
+Start a server named `harmonia-server` on the `harmonia` Docker network before starting the player. Nginx resolves the upstream hostname at startup and forwards `/api/` to `API_UPSTREAM`, which defaults to `http://harmonia-server:8090`. Set it to the server origin reachable from the container, with no path or trailing slash. For a server running on the Docker Desktop host, use `http://host.docker.internal:8090`.
+
+Open `http://localhost:8080` and leave **Settings → Server connection → Server URL** empty to use the proxy. Enter the shared token there if the server requires one. An explicit server URL uses a direct browser connection. If a gateway serves the player over HTTPS, include the player's public HTTPS origin in the server's `HARMONIA_ORIGIN`.
 
 ### Image tags and updates
 
@@ -66,7 +70,7 @@ services:
     ports:
       - "8090:8090"
     environment:
-      HARMONIA_ORIGIN: "http://${HARMONIA_HOST:-localhost}:8080"
+      HARMONIA_ORIGIN: "${HARMONIA_ORIGIN:-http://${HARMONIA_HOST:-localhost}:8080}"
       HARMONIA_TOKEN: "${HARMONIA_TOKEN:-}"
     volumes:
       - data:/data
@@ -81,6 +85,11 @@ services:
   web-player:
     image: ghcr.io/seancheung/harmonia-web-player:latest
     restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      API_UPSTREAM: http://server:8090
     ports:
       - "8080:80"
 
@@ -93,13 +102,13 @@ Create a `.env` file beside it:
 
 ```dotenv
 MUSIC_PATH=/absolute/path/to/music
-HARMONIA_HOST=localhost
+HARMONIA_ORIGIN=http://localhost:8080
 HARMONIA_TOKEN=
 ```
 
 Use an existing absolute music directory. On Windows with Docker Desktop, use a path such as `MUSIC_PATH=D:/Music`. The server runs as UID/GID 10001 and needs read access to the mounted music. The named `data` volume holds persistent library metadata and playback settings; the separate `cache` volume holds artwork, transcoding and waveform caches.
 
-For access from another computer, replace `localhost` with the Docker host's LAN IP or hostname, such as `HARMONIA_HOST=192.168.1.20`. This value has no scheme or port. If authentication is desired, set a shared token and enter the same token in the player.
+Set `HARMONIA_ORIGIN` to the address where users open the player, such as `http://192.168.1.20:8080` on a LAN or the public HTTPS origin behind a gateway. If authentication is enabled, enter the shared token in the player.
 
 Start both containers:
 
@@ -110,10 +119,12 @@ docker compose ps
 ```
 
 1. Open `http://localhost:8080` (or `http://192.168.1.20:8080` for the LAN example).
-2. In **Settings → Server connection**, set the server URL to `http://localhost:8090` (or `http://192.168.1.20:8090`) and save. Do not append `/api`.
+2. In **Settings → Server connection**, leave the server URL empty and save. Clear any previously saved URL to switch to the proxy.
 3. Add `/music` as a source and run **Update library**.
 
-The static player makes API requests from the browser, so the server address must be reachable from that browser. Do not enter `http://server:8090`: the Compose service name is only resolvable inside Docker. This example uses separate HTTP ports; HTTPS deployments need an HTTPS API or a same-origin reverse proxy.
+Compose starts the player after the server image's built-in health check succeeds on `/api/health`. The browser uses port 8080 for both the player and its API requests. Nginx reaches the Compose service at `http://server:8090`. Publishing port 8090 on the host is optional if all clients connect through the player.
+
+If the server container gets a new IP address after it is recreated, run `docker compose restart web-player` so Nginx resolves the new address.
 
 To update both services:
 
@@ -124,7 +135,7 @@ docker compose up -d
 
 To stop them, run `docker compose down`. Keep the deployment directory and project name unchanged so the same data volume is reused. Do not add `--volumes` unless you intend to delete the stored library data. Existing deployments with a different data volume must explicitly reuse that volume; this example does not migrate it.
 
-AirPlay 2 playback is sent directly by Harmonia to one receiver on the server’s LAN. The server needs multicast discovery and receiver-reachable timing/audio ports. No separate AirPlay service is configured.
+For AirPlay on Linux, use the [server's host-network Compose example](https://github.com/seancheung/harmonia-server#deploy-both-services-with-docker-compose). Host networking gives the server access to LAN multicast discovery and receiver traffic. The player connects to it through the Docker host gateway.
 
 ## Features
 
