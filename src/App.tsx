@@ -633,7 +633,15 @@ function Browse({
       ? ["filename", "modifiedAt", "createdAt"]
       : groupMode
         ? groupType === "albums"
-          ? ["title", "artist", "year", "addedAt", "lastAddedAt", "count"]
+          ? [
+              "title",
+              "artist",
+              "year",
+              "addedAt",
+              "lastAddedAt",
+              "count",
+              "playCount",
+            ]
           : groupType === "artists"
             ? ["title", "count", "albumCount", "playCount"]
             : ["title", "count", "albumCount"]
