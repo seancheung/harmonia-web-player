@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  type ReactNode,
   useEffect,
   useMemo,
   useRef,
@@ -36,6 +37,7 @@ import { useApp } from "./context";
 import { DialogPresence } from "./dialog-presence";
 import type { TextKey } from "./i18n";
 import { api, duration, formatMembers, lyricsLines, type Track } from "./model";
+import { PlaybackAudioInfo } from "./playback-audio-info";
 import { isNetworkFailure, player } from "./player";
 import { QueueList } from "./queue-list";
 import { SeekControl } from "./seek-control";
@@ -45,9 +47,11 @@ import { VolumeControl } from "./volume-control";
 function NowPlayingMetadata({
   track,
   closePanel,
+  children,
 }: {
   track?: Track;
   closePanel: () => void;
+  children?: ReactNode;
 }) {
   const { t, lib, prefs } = useApp();
   const [details, setDetails] = useState<Track>();
@@ -107,25 +111,43 @@ function NowPlayingMetadata({
           t("nothingPlaying")
         )}
       </strong>
-      <p>
-        {artists?.length
-          ? artists.map((artist, index) => (
-              <Fragment key={artist.id}>
-                {index > 0 && " / "}
-                <Link
-                  to="/$section/$detail"
-                  params={{ section: "artists", detail: artist.id }}
-                  onClick={closePanel}
-                >
-                  {artist.name}
-                </Link>
-              </Fragment>
-            ))
-          : track
-            ? formatMembers(track.artist, lib.tagSeparators) ||
-              t("unknownArtist")
-            : t("playerHint")}
-      </p>
+      {track ? (
+        <p className="now-playing-credits">
+          <span>
+            {artists?.length
+              ? artists.map((artist, index) => (
+                  <Fragment key={artist.id}>
+                    {index > 0 && " / "}
+                    <Link
+                      to="/$section/$detail"
+                      params={{ section: "artists", detail: artist.id }}
+                      onClick={closePanel}
+                    >
+                      {artist.name}
+                    </Link>
+                  </Fragment>
+                ))
+              : formatMembers(track.artist, lib.tagSeparators) ||
+                t("unknownArtist")}
+          </span>
+          <span aria-hidden="true">·</span>
+          {track.albumId ? (
+            <Link
+              title={track.album || undefined}
+              to="/$section/$detail"
+              params={{ section: "albums", detail: track.albumId }}
+              onClick={closePanel}
+            >
+              {track.album || t("unknownAlbum")}
+            </Link>
+          ) : (
+            <span>{track.album || t("unknownAlbum")}</span>
+          )}
+        </p>
+      ) : (
+        <p>{t("playerHint")}</p>
+      )}
+      {children}
       <DialogPresence>
         {details && (
           <TrackDetails
@@ -333,7 +355,15 @@ export function PlayerBar() {
       <footer className="player-bar">
         <div className="now-playing">
           <Cover track={track} />
-          <NowPlayingMetadata track={track} closePanel={() => setPanel(null)} />
+          <NowPlayingMetadata track={track} closePanel={() => setPanel(null)}>
+            {track && (
+              <PlaybackAudioInfo
+                track={track}
+                remote={s.remote}
+                parameters={s.audioParameters}
+              />
+            )}
+          </NowPlayingMetadata>
           {track && favoriteButton}
         </div>
         <div className="playback-controls">

@@ -1246,10 +1246,24 @@ a.track-album:hover {
 .now-playing p {
   font-size: 10px;
   color: var(--muted);
-  margin: 5px 0 0;
+  margin: 2px 0 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.now-playing p.now-playing-credits {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35em;
+  font-size: 11px;
+}
+.now-playing-credits > :first-child,
+.now-playing-credits > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.now-playing-audio {
+  min-height: 1lh;
 }
 .now-playing > .icon-button {
   margin-left: auto;

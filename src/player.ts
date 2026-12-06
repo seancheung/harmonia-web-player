@@ -31,6 +31,12 @@ export interface Playback {
   error: string;
   mediaDiagnostics?: string;
   remote: boolean;
+  audioParameters?: {
+    ruleSet: string;
+    gain: string;
+    preamp: number;
+    protect: boolean;
+  };
   deadline: number;
   finish: boolean;
   waiting: boolean;
@@ -54,6 +60,7 @@ const initial: Playback = {
 };
 interface RemoteStatus {
   configured: boolean;
+  audioParameters?: Playback["audioParameters"];
   outputId?: string;
   player: {
     state?: string;
@@ -1213,6 +1220,7 @@ export class Player {
   private applyRemote(s: RemoteStatus, full = false) {
     this.emit({
       remote: true,
+      audioParameters: s.audioParameters,
       ...(full || s.queue ? { queue: s.queue ?? [] } : {}),
       playedIds: s.playedIds ?? [],
       loading: s.player.state === "loading",
