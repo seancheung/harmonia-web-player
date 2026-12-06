@@ -9,7 +9,7 @@ import {
   save,
   type Track,
 } from "./model";
-import { ShufflePlayback } from "./shuffle-playback";
+import { type ShuffleHistory, ShufflePlayback } from "./shuffle-playback";
 import {
   prefersMediaElement,
   SystemMedia,
@@ -31,7 +31,6 @@ export interface Playback {
   error: string;
   mediaDiagnostics?: string;
   remote: boolean;
-  keepLocalOutput?: boolean;
   deadline: number;
   finish: boolean;
   waiting: boolean;
@@ -53,26 +52,55 @@ const initial: Playback = {
   finish: false,
   waiting: false,
 };
+interface RemoteStatus {
+  configured: boolean;
+  outputId?: string;
+  player: {
+    state?: string;
+    item_progress_ms?: number;
+    repeat?: Playback["repeat"];
+    shuffle?: boolean;
+    volume?: number | null;
+  };
+  queue?: Track[];
+  queueVersion?: string;
+  playedIds?: string[];
+  gainContext?: Playback["gainContext"];
+  index: number;
+  deadline?: number;
+  waiting?: boolean;
+  finish?: boolean;
+  error?: string;
+}
+
+function readPlayback(key: string, remote: boolean): Playback {
+  const saved = load<Partial<Playback>>(key, {});
+  // Older versions stored whichever queue was visible in the local slot.
+  if (!remote && saved.remote)
+    return { ...initial, ...load("playback.localModes", {}) };
+  return {
+    ...initial,
+    ...saved,
+    remote,
+    queue: load<Track[]>(`${key}.queue`, saved.queue ?? []),
+    playing: false,
+    loading: false,
+    error: "",
+  };
+}
+
+type RemoteCommand = {
+  action: string;
+  ids?: string[];
+  index?: number;
+  [key: string]: unknown;
+};
+
 // AudioBufferSource nodes schedule adjacent tracks on the same audio clock.
 // Only the current and next decoded buffers are held in memory.
 export class Player {
-  state: Playback = {
-    ...initial,
-    ...load<Partial<Playback>>("playback", {}),
-    queue: load<Track[]>(
-      "playback.queue",
-      load<Partial<Playback>>("playback", {}).queue || [],
-    ),
-    playing: false,
-    loading: false,
-  };
-  private localModes = load<{ repeat: Playback["repeat"]; shuffle: boolean }>(
-    "playback.localModes",
-    {
-      repeat: this.state.remote ? "off" : this.state.repeat,
-      shuffle: this.state.remote ? false : this.state.shuffle,
-    },
-  );
+  private localState = readPlayback("playback", false);
+  state: Playback = this.localState;
   private listeners = new Set<() => void>();
   private context: AudioContext | null = null;
   private gain: GainNode | null = null;
@@ -124,18 +152,36 @@ export class Player {
   private remoteTick = 0;
   private savedQueue: Track[] | null = null;
   private remoteVersion = "";
-  private remoteStartVersion = 0;
-  private remoteStarting = false;
-  private remoteStartSubmitted = false;
-  private remoteSelectionVersion = 0;
-  private remoteSelecting = false;
-  private remoteSelections: Promise<void> = Promise.resolve();
-  private repeatPending = 0;
-  private repeatCommands: Promise<void> = Promise.resolve();
+  private outputGeneration = 0;
+  private choosingOutput = false;
+  private commandRevision = 0;
+  private commandPending = false;
+  private commandTail: Promise<void> = Promise.resolve();
+  private lastQueuedCommand: { action: string; superseded: boolean } | null =
+    null;
+  private submittedStart: RemoteCommand | null = null;
+  private selectionLookup: AbortController | null = null;
   private lastRemoteError = "";
   private remoteSync: Promise<void> | null = null;
   constructor() {
-    this.resetShuffle();
+    const history = load<ShuffleHistory | undefined>(
+      "playback.shuffleHistory",
+      undefined,
+    );
+    if (history) this.shufflePlayback = new ShufflePlayback(history);
+    else this.resetShuffle();
+    this.localState = this.state;
+    const output = load<string | null | undefined>(
+      "playback.remoteServer",
+      undefined,
+    );
+    if (typeof output === "string" && output === this.prefs().api)
+      this.state = readPlayback("playback.remote", true);
+    else if (
+      output === undefined &&
+      load<Partial<Playback>>("playback", {}).remote
+    )
+      this.state = readPlayback("playback", true);
     if (typeof window === "undefined") return;
     this.systemMedia = new SystemMedia({
       play: () => {
@@ -164,27 +210,7 @@ export class Player {
     this.emit({ error: "", mediaDiagnostics: undefined });
   }
   private emit(patch: Partial<Playback> = {}) {
-    const next = { ...this.state, ...patch };
-    if (!this.state.remote && next.remote) {
-      this.localModes = {
-        repeat: this.state.repeat,
-        shuffle: this.state.shuffle,
-      };
-      try {
-        save("playback.localModes", this.localModes);
-      } catch {}
-    } else if (this.state.remote && !next.remote) {
-      Object.assign(next, this.localModes);
-    } else if (
-      !next.remote &&
-      (next.repeat !== this.state.repeat || next.shuffle !== this.state.shuffle)
-    ) {
-      this.localModes = { repeat: next.repeat, shuffle: next.shuffle };
-      try {
-        save("playback.localModes", this.localModes);
-      } catch {}
-    }
-    this.state = next;
+    this.state = { ...this.state, ...patch };
     this.systemMedia?.update(this.state);
     for (const fn of this.listeners) fn();
   }
@@ -193,11 +219,12 @@ export class Player {
   }
   private persist() {
     const { queue, ...progress } = this.state;
+    const key = this.state.remote ? "playback.remote" : "playback";
     try {
       if (queue !== this.savedQueue) {
         // Lyrics are fetched separately; the library restores complete tags.
         save(
-          "playback.queue",
+          `${key}.queue`,
           queue.map((track) => ({
             ...track,
             lyrics: "",
@@ -206,7 +233,9 @@ export class Player {
         );
         this.savedQueue = queue;
       }
-      save("playback", {
+      if (!this.state.remote)
+        save("playback.shuffleHistory", this.shufflePlayback.snapshot());
+      save(key, {
         ...progress,
         playing: false,
         loading: false,
@@ -288,7 +317,7 @@ export class Player {
     index = 0,
     gainContext: "track" | "album" = "track",
   ) {
-    this.failed.clear();
+    this.cancelLookup();
     const selected = tracks[index]?.id;
     const playable = tracks.filter((t) => !t.missing);
     const selectedIndex = Math.max(
@@ -301,22 +330,27 @@ export class Player {
       this.emit({ error: "emptyPlaylist" });
       return;
     }
+    const indexInQueue = selectedIndex - start;
+    if (this.state.remote) {
+      this.emit({ queue, index: indexInQueue, position: 0, gainContext });
+      void this.startRemote(
+        queue.map((t) => t.id),
+        indexInQueue,
+        gainContext,
+      );
+      return;
+    }
+    this.failed.clear();
     this.cancelEndTimer();
     this.emit({
       queue,
       gainContext,
-      index: Math.max(
-        0,
-        queue.findIndex((t) => t.id === selected),
-      ),
+      index: indexInQueue,
       position: 0,
     });
+    this.resetShuffle();
     this.persist();
-    if (this.state.remote) void this.startRemote(undefined, true);
-    else {
-      this.resetShuffle();
-      void this.play(true);
-    }
+    void this.play(true);
   }
   reconcile(tracks: Track[]) {
     const byID = new Map(tracks.map((t) => [t.id, t]));
@@ -512,19 +546,6 @@ export class Player {
     if (!queue.length) return -1;
     if (!manual && repeat === "single" && !this.failed.has(queue[index].id))
       return index;
-    if (shuffle && this.state.remote) {
-      const valid = queue
-        .map((t, i) => ({ t, i }))
-        .filter(
-          ({ t, i }) =>
-            !t.missing &&
-            !this.failed.has(t.id) &&
-            (i !== index || queue.length === 1),
-        );
-      return valid.length
-        ? valid[Math.floor(Math.random() * valid.length)].i
-        : -1;
-    }
     if (shuffle) {
       const id = this.shufflePlayback.peek(
         this.playableIDs(),
@@ -666,20 +687,23 @@ export class Player {
     this.persist();
   }
   pause() {
+    this.cancelLookup();
     if (this.state.remote) {
       void this.remote({ action: "pause" });
       return;
     }
     this.report(false);
-    if (this.audio && prefersMediaElement()) {
-      const position = this.audio.currentTime;
-      this.dispose(true);
-      this.emit({ playing: false, loading: false, position });
-      this.persist();
-      return;
+    let position = this.state.position;
+    if (!this.state.loading) {
+      if (this.audio) position = this.audio.currentTime;
+      else if (this.state.playing && this.currentBuffer && this.context)
+        position = Math.min(
+          this.currentBuffer.duration,
+          this.context.currentTime - this.start + this.offset,
+        );
     }
-    this.dispose();
-    this.emit({ playing: false, loading: false });
+    this.dispose(prefersMediaElement());
+    this.emit({ playing: false, loading: false, position });
     this.persist();
   }
   toggle() {
@@ -687,61 +711,24 @@ export class Player {
     else void this.play();
   }
   select(index: number) {
+    this.cancelLookup();
     if (index < 0 || index >= this.state.queue.length) return;
     this.cancelEndTimer();
     this.emit({ index, position: 0 });
-    if (this.state.remote) this.selectRemote(index);
+    if (this.state.remote) void this.remote({ action: "select", index });
     else {
       this.shufflePlayback.select(this.state.queue[index].id);
       this.emit({ playedIds: this.shufflePlayback.playedIds });
       void this.play(true);
     }
   }
-  private selectRemote(index: number, action: "select" | "next" = "select") {
-    const version = ++this.remoteSelectionVersion;
-    this.remoteSelecting = true;
-    this.remoteSelections = this.remoteSelections.then(async () => {
-      if (version !== this.remoteSelectionVersion) return;
-      let error = "";
-      try {
-        await api(
-          "/remote",
-          "POST",
-          action === "next" ? { action } : { action, index },
-        );
-      } catch (e) {
-        error = errorMessage(e);
-        this.remoteVersion = "";
-      }
-      if (version !== this.remoteSelectionVersion) return;
-      this.remoteSelecting = false;
-      // Polls begun before or during this command cannot confirm its result.
-      this.remoteSelectionVersion++;
-      await this.syncRemote(true);
-      if (error && version + 1 === this.remoteSelectionVersion)
-        this.emit({ error });
-    });
-  }
-  private cancelRemoteSelection() {
-    this.remoteSelectionVersion++;
-    this.remoteSelecting = false;
-  }
   next() {
+    this.cancelLookup();
     if (this.state.remote) {
-      if (this.state.shuffle) {
-        this.cancelEndTimer();
-        this.emit({ position: 0 });
-        this.selectRemote(this.state.index, "next");
-      } else {
-        const next = this.candidate(true);
-        if (next >= 0 && next <= this.state.index) {
-          // Let the server advance the round when list repeat wraps.
-          this.cancelEndTimer();
-          this.emit({ index: next, position: 0 });
-          this.selectRemote(next, "next");
-        } else if (next >= 0) this.select(next);
-        else this.pause();
-      }
+      this.cancelEndTimer();
+      const next = this.state.shuffle ? -1 : this.candidate(true);
+      this.emit({ ...(next >= 0 ? { index: next } : {}), position: 0 });
+      void this.remote({ action: "next" });
       return;
     }
     const next = this.candidate(true);
@@ -753,9 +740,11 @@ export class Player {
     } else this.pause();
   }
   previous() {
+    this.cancelLookup();
     if (this.state.remote) {
-      if (this.state.position > 3) this.seek(0);
-      else this.select(Math.max(0, this.state.index - 1));
+      this.cancelEndTimer();
+      this.emit({ index: Math.max(0, this.state.index - 1), position: 0 });
+      void this.remote({ action: "previous" });
       return;
     }
     if (this.state.position > 3) this.seek(0);
@@ -778,7 +767,6 @@ export class Player {
     const track = this.state.queue[this.state.index];
     if (!track) return;
     position = Math.max(0, Math.min(position, track.duration || position));
-    this.seeked = true;
     if (this.state.remote) {
       void this.remote({
         action: "seek",
@@ -786,6 +774,7 @@ export class Player {
       });
       return;
     }
+    this.seeked = true;
     const playing = this.state.playing || this.state.loading;
     if (this.audio && !this.state.loading && this.audio.readyState >= 1) {
       this.audio.currentTime = position;
@@ -835,18 +824,8 @@ export class Player {
       this.state.repeat
     ];
     this.emit({ repeat });
-    if (this.state.remote) {
-      this.repeatPending++;
-      this.repeatCommands = this.repeatCommands
-        .then(async () => {
-          await this.remote({ action: "repeat", repeat });
-        })
-        .catch(() => {})
-        .finally(() => {
-          this.repeatPending--;
-          if (!this.repeatPending) void this.syncRemote(true);
-        });
-    } else void this.preload();
+    if (this.state.remote) void this.remote({ action: "repeat", repeat });
+    else void this.preload();
     this.persist();
   }
   async shuffle() {
@@ -931,10 +910,8 @@ export class Player {
     this.persist();
   }
   clear() {
+    this.cancelLookup();
     if (this.state.remote) {
-      this.cancelRemoteSelection();
-      this.remoteStartVersion++;
-      this.remoteStarting = false;
       this.emit({ loading: false });
       void this.remote({ action: "clear" }).catch(() => {});
       return;
@@ -1034,142 +1011,170 @@ export class Player {
         });
     }
   }
-  async remote(body: unknown): Promise<{ cancelled?: boolean } | undefined> {
-    try {
-      const result = await api<{ cancelled?: boolean }>(
-        "/remote",
-        "POST",
-        body,
-      );
-      await this.syncRemote(true);
-      return result;
-    } catch (e) {
-      if (isNetworkFailure(e)) {
-        this.serverDisconnected();
-        return { cancelled: true };
-      }
-      this.remoteVersion = "";
-      await this.syncRemote(true);
-      this.emit({ error: errorMessage(e) });
-      throw e;
-    }
+  beginSelectionLookup() {
+    this.cancelLookup();
+    this.selectionLookup = new AbortController();
+    return this.selectionLookup.signal;
   }
-  async startRemote(outputs?: string[], playing = this.state.playing) {
-    this.cancelRemoteSelection();
-    this.remoteStarting = true;
-    this.remoteStartSubmitted = false;
+  private cancelLookup() {
+    this.selectionLookup?.abort();
+    this.selectionLookup = null;
+  }
+  startRemote(
+    ids: string[],
+    index: number,
+    gainContext: Playback["gainContext"],
+  ) {
+    if (!this.state.remote) return;
+    this.cancelLookup();
+    this.emit({ loading: true, error: "" });
     this.remoteVersion = "";
-    const startVersion = ++this.remoteStartVersion;
-    const transfer = { ...this.state };
-    if (outputs) {
-      playing = false;
-      transfer.position = 0;
-      transfer.deadline = 0;
-      transfer.waiting = false;
-      transfer.finish = false;
-    }
-    this.dispose();
-    this.emit({
-      playing: false,
-      loading: true,
-      ...(outputs ? { volumeKnown: false } : {}),
+    return this.remote({
+      action: "start",
+      ids,
+      index,
+      gainContext,
+      position: 0,
+      playing: true,
     });
-    try {
-      if (outputs) await this.remote({ action: "outputs", outputs });
-      if (startVersion !== this.remoteStartVersion) return;
-      if (outputs?.length) this.emit({ keepLocalOutput: false });
-      if (!transfer.queue.length) {
-        this.remoteStarting = false;
-        this.emit({
-          remote: true,
-          loading: false,
-          error: "",
-          mediaDiagnostics: undefined,
-        });
-        await this.syncRemote(true);
-        this.persist();
-        return;
+  }
+  async remote(body: RemoteCommand) {
+    if (!this.state.remote) return;
+    const generation = this.outputGeneration;
+    const revision = ++this.commandRevision;
+    this.commandPending = true;
+    // Only consecutive absolute selections can replace a queued command.
+    const previous = this.lastQueuedCommand;
+    if (
+      previous?.action === body.action &&
+      ["select", "start"].includes(body.action)
+    )
+      previous.superseded = true;
+    const queued = { action: body.action, superseded: false };
+    this.lastQueuedCommand = queued;
+    const post = this.commandTail.then(async () => {
+      if (generation !== this.outputGeneration || queued.superseded) return;
+      if (this.lastQueuedCommand === queued) this.lastQueuedCommand = null;
+      this.submittedStart = body.action === "start" ? body : null;
+      try {
+        await api("/remote", "POST", body, AbortSignal.timeout(300000));
+      } catch (error) {
+        if (generation === this.outputGeneration) {
+          this.remoteVersion = "";
+          return isNetworkFailure(error) ? "offline" : errorMessage(error);
+        }
       }
-      this.emit({ remote: true });
-      this.remoteStartSubmitted = true;
-      const result = await this.remote({
-        action: "start",
-        playing,
-        position: Math.round(transfer.position * 1000),
-        ids: transfer.queue.map((t) => t.id),
-        index: transfer.index,
-        gainContext: transfer.gainContext,
-      });
-      if (startVersion !== this.remoteStartVersion || result?.cancelled) return;
-      if (outputs) await this.remote({ action: "stop" });
-      if (startVersion !== this.remoteStartVersion) return;
-      this.remoteStarting = false;
-      await this.syncRemote(true);
-      if (startVersion !== this.remoteStartVersion) return;
-      this.emit({ remote: true, loading: false });
-      await this.remote({
-        action: "timer",
-        deadline: transfer.deadline,
-        finish: transfer.waiting || transfer.finish,
-      });
+    });
+    this.commandTail = post.then(() => {});
+    const error = await post;
+    if (
+      generation !== this.outputGeneration ||
+      revision !== this.commandRevision
+    )
+      return;
+    this.commandPending = false;
+    this.commandRevision++; // Invalidate polls that started during the POST.
+    this.submittedStart = null;
+    await this.syncRemote(true);
+    if (
+      error &&
+      generation === this.outputGeneration &&
+      revision + 1 === this.commandRevision
+    )
+      this.emit({ error, loading: false });
+  }
+  private invalidateRemote() {
+    this.outputGeneration++;
+    this.commandRevision++;
+    this.commandPending = false;
+    this.submittedStart = null;
+    this.lastQueuedCommand = null;
+    this.remoteVersion = "";
+    this.lastRemoteError = "";
+    this.cancelLookup();
+  }
+  private fetchRemote(version = "") {
+    return api<RemoteStatus>(
+      `/remote?queueVersion=${encodeURIComponent(version)}`,
+      "GET",
+      undefined,
+      AbortSignal.timeout(5000),
+    );
+  }
+  selectOutput(id: string) {
+    this.invalidateRemote();
+    const generation = this.outputGeneration;
+    this.choosingOutput = true;
+    this.commandTail = this.commandTail.then(() =>
+      this.joinOutput(id, generation),
+    );
+    return this.commandTail;
+  }
+  private async joinOutput(id: string, generation: number) {
+    try {
+      if (generation !== this.outputGeneration) return;
+      let status = await this.fetchRemote();
+      if (generation !== this.outputGeneration) return;
+      if (status.configured && status.outputId !== id) {
+        await api(
+          "/remote",
+          "POST",
+          { action: "outputs", outputs: [id] },
+          AbortSignal.timeout(30000),
+        );
+        if (generation !== this.outputGeneration) return;
+        status = await this.fetchRemote();
+        if (generation !== this.outputGeneration) return;
+      }
+      if (!status.configured) throw new Error("airplayUnavailable");
+      if (!this.state.remote) {
+        this.pause();
+        this.localState = this.state;
+      }
+      this.cancelLookup();
+      this.applyRemote(status, true);
       this.persist();
-    } catch {
-      this.emit({ loading: false, playing: false });
+      try {
+        save("playback.remoteServer", this.prefs().api);
+      } catch {}
+    } catch (error) {
+      if (generation === this.outputGeneration)
+        this.emit({
+          error: isNetworkFailure(error) ? "offline" : errorMessage(error),
+        });
     } finally {
-      if (startVersion === this.remoteStartVersion) this.remoteStarting = false;
+      if (generation === this.outputGeneration) this.choosingOutput = false;
     }
   }
-  serverDisconnected() {
-    if (!this.state.remote && !this.remoteStarting) {
-      if (!this.state.keepLocalOutput) {
-        this.emit({ keepLocalOutput: true });
-        this.persist();
-      }
-      return;
-    }
-    this.cancelRemoteSelection();
-    this.remoteStartVersion++;
-    this.remoteStarting = false;
-    this.remoteVersion = "";
+  private serverDisconnected() {
+    if (this.state.remote) this.emit({ error: "offline" });
+  }
+  local() {
+    this.invalidateRemote();
+    this.choosingOutput = false;
+    if (!this.state.remote) return;
+    const local = this.localState;
     this.emit({
-      remote: false,
-      keepLocalOutput: true,
+      ...initial,
+      ...local,
       playing: false,
       loading: false,
       error: "",
-      deadline: 0,
-      waiting: false,
-      finish: false,
+      mediaDiagnostics: undefined,
+      volumeKnown: true,
+      deadline: local.deadline > Date.now() ? local.deadline : 0,
     });
-    this.resetShuffle();
     this.persist();
-  }
-  async local() {
-    this.cancelRemoteSelection();
-    this.remoteStartVersion++;
-    this.remoteStarting = false;
-    const transfer = { ...this.state };
     try {
-      await this.remote({ action: "local" });
-      this.emit({
-        remote: false,
-        keepLocalOutput: true,
-        playing: false,
-        deadline: transfer.deadline,
-        waiting: transfer.waiting,
-        finish: transfer.finish,
-      });
-      this.resetShuffle();
-      this.persist();
-    } catch {
-      /* Keep the remote output selected when stopping it fails. */
-    }
+      save("playback.remoteServer", null);
+    } catch {}
   }
   async syncRemote(force = false): Promise<void> {
     while (this.remoteSync) {
       await this.remoteSync;
       if (!force) return;
     }
+    if (!this.state.remote || this.choosingOutput) return;
     const pending = this.readRemote();
     this.remoteSync = pending;
     try {
@@ -1179,104 +1184,60 @@ export class Player {
     }
   }
   private async readRemote() {
-    if (this.remoteSelecting) return;
-    const selectionVersion = this.remoteSelectionVersion;
-    const startVersion = this.remoteStartVersion;
-    const submitted = this.remoteStartSubmitted;
+    const start = this.submittedStart;
+    if (this.commandPending && (!start || this.lastQueuedCommand)) return;
+    const revision = this.commandRevision;
     try {
-      const s = await api<{
-        configured: boolean;
-        player: {
-          state?: string;
-          item_progress_ms?: number;
-          repeat?: "off" | "all" | "single";
-          shuffle?: boolean;
-          volume?: number | null;
-        };
-        queue?: Track[];
-        queueVersion?: string;
-        playedIds?: string[];
-        gainContext?: "track" | "album";
-        index: number;
-        deadline: number;
-        waiting: boolean;
-        finish: boolean;
-        error: string;
-      }>(
-        `/remote?queueVersion=${encodeURIComponent(this.remoteVersion)}`,
-        "GET",
-        undefined,
-        AbortSignal.timeout(5000),
-      );
-      if (startVersion !== this.remoteStartVersion) return;
-      if (
-        selectionVersion !== this.remoteSelectionVersion ||
-        this.remoteSelecting
-      )
-        return;
-      if (
-        this.remoteStarting &&
-        !(
-          submitted &&
-          s.player.state === "play" &&
-          s.index === this.state.index &&
-          s.queue?.length === this.state.queue.length &&
-          s.queue?.every(
-            (track, index) => track.id === this.state.queue[index].id,
-          )
-        )
-      )
-        return;
-      this.remoteStarting = false;
-      if (!this.state.remote && this.state.keepLocalOutput) return;
-      if (!this.state.remote && s.player.state !== "play") return;
-      if (!s.configured) {
-        if (this.state.remote)
-          this.emit({
-            remote: false,
-            playing: false,
-            error: "airplayUnavailable",
-          });
+      const status = await this.fetchRemote(this.remoteVersion);
+      if (revision !== this.commandRevision) return;
+      if (status.configured === false) {
+        this.local();
         return;
       }
-      if (s.player.state === "play" && !this.state.remote && s.queue?.length) {
-        this.dispose();
-        this.emit({ remote: true });
-      }
-      this.emit({
-        ...(s.queue ? { queue: s.queue } : {}),
-        playedIds: s.playedIds ?? [],
-        loading: s.player.state === "loading",
-        index: s.index,
-        gainContext: s.gainContext === "album" ? "album" : "track",
-        repeat: this.repeatPending
-          ? this.state.repeat
-          : (s.player.repeat ?? this.state.repeat),
-        shuffle: s.player.shuffle ?? this.state.shuffle,
-        volume:
-          s.player.volume != null ? s.player.volume / 100 : this.state.volume,
-        volumeKnown: s.player.volume != null,
-        playing: s.player.state === "play",
-        position: (s.player.item_progress_ms ?? 0) / 1000,
-        deadline: s.deadline,
-        waiting: s.waiting,
-        finish: s.finish,
-        error:
-          s.error && s.error !== this.lastRemoteError
-            ? errorMessage(s.error)
-            : this.state.error,
-      });
-      this.lastRemoteError = s.error || "";
-      if (s.queueVersion) this.remoteVersion = s.queueVersion;
-    } catch (e) {
       if (
-        selectionVersion !== this.remoteSelectionVersion ||
-        this.remoteSelecting
+        this.commandPending &&
+        (status.player.state !== "play" ||
+          status.index !== start?.index ||
+          status.queue?.length !== start?.ids?.length ||
+          !status.queue?.every((track, i) => track.id === start?.ids?.[i]))
       )
         return;
-      if (isNetworkFailure(e)) this.serverDisconnected();
-      else if (this.state.remote) this.emit({ error: errorMessage(e) });
+      this.applyRemote(status);
+    } catch (error) {
+      if (revision === this.commandRevision)
+        this.emit({
+          error: isNetworkFailure(error) ? "offline" : errorMessage(error),
+        });
     }
+  }
+  private applyRemote(s: RemoteStatus, full = false) {
+    this.emit({
+      remote: true,
+      ...(full || s.queue ? { queue: s.queue ?? [] } : {}),
+      playedIds: s.playedIds ?? [],
+      loading: s.player.state === "loading",
+      index: s.index ?? 0,
+      gainContext: s.gainContext === "album" ? "album" : "track",
+      repeat: s.player.repeat ?? "off",
+      shuffle: s.player.shuffle ?? false,
+      volume:
+        s.player.volume != null ? s.player.volume / 100 : this.state.volume,
+      volumeKnown: s.player.volume != null,
+      playing: s.player.state === "play",
+      position: (s.player.item_progress_ms ?? 0) / 1000,
+      deadline: s.deadline ?? 0,
+      waiting: s.waiting ?? false,
+      finish: s.finish ?? false,
+      mediaDiagnostics: undefined,
+      error:
+        s.error && s.error !== this.lastRemoteError
+          ? errorMessage(s.error)
+          : full || this.state.error === "offline"
+            ? ""
+            : this.state.error,
+    });
+    this.lastRemoteError = s.error || "";
+    if (s.queueVersion) this.remoteVersion = s.queueVersion;
   }
 }
 export function isNetworkFailure(error: unknown) {

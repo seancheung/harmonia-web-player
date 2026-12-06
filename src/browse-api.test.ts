@@ -1,7 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("./player", () => ({
-  player: { replace: vi.fn(), shuffle: vi.fn(), state: { shuffle: false } },
+  player: {
+    beginSelectionLookup: () => new AbortController().signal,
+    startRemote: vi.fn(),
+    replace: vi.fn(),
+    shuffle: vi.fn(),
+    state: { remote: false, shuffle: false },
+  },
 }));
 
 import { playBrowse } from "./browse-api";
@@ -139,4 +145,27 @@ it("waits for shuffle mode before starting a new queue", async () => {
   enableShuffle();
   await playback;
   expect(player.replace).toHaveBeenCalledOnce();
+});
+
+it("submits remote browse IDs directly with the selected album index", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValue(new Response(JSON.stringify({ ids: ["a", "b", "c"] })));
+  vi.stubGlobal("fetch", fetch);
+  player.state.remote = true;
+  try {
+    await playBrowse(
+      { section: "albums", detail: "album", start: "b" },
+      "album",
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(player.startRemote).toHaveBeenCalledWith(
+      ["a", "b", "c"],
+      1,
+      "album",
+    );
+    expect(player.replace).not.toHaveBeenCalled();
+  } finally {
+    player.state.remote = false;
+  }
 });

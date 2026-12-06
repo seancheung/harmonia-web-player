@@ -128,6 +128,19 @@ describe("playback metadata", () => {
         .factor,
     ).toBe(1);
   });
+  it("groups translations at equal timestamps in source order while keeping untimed lines separate", () => {
+    expect(
+      lyricsLines(
+        "[00:02][00:12]Hello\n[00:03]Next\n[00:02.00]你好\n[00:02]Bonjour\nFirst note\nSecond note",
+      ),
+    ).toEqual([
+      { time: 2, text: "Hello\n你好\nBonjour" },
+      { time: 3, text: "Next" },
+      { time: 12, text: "Hello" },
+      { time: null, text: "First note" },
+      { time: null, text: "Second note" },
+    ]);
+  });
   it("parses multiple lyric timestamps and offsets without inventing timestamps", () => {
     expect(
       lyricsLines("[offset:100]\n[00:01.20][00:03.00]Hello\nPlain text"),

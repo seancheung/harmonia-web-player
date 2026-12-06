@@ -66,6 +66,24 @@ const deferred = <T>() => {
   });
   return { promise, resolve };
 };
+const response = (data: unknown) =>
+  ({ ok: true, json: async () => data }) as Response;
+const speaker = (state = "play") => ({
+  configured: true,
+  outputId: "speaker",
+  queue: [track("remote")],
+  index: 0,
+  queueVersion: "speaker-queue",
+  player: {
+    state,
+    item_progress_ms: 500,
+    volume: 23,
+    repeat: "single",
+    shuffle: false,
+  },
+  deadline: Date.now() + 120000,
+  finish: true,
+});
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
@@ -121,7 +139,7 @@ describe("player behavior", () => {
       remote: true,
     });
     expect(fetch).not.toHaveBeenCalled();
-    expect(new Player().state.queue[2].favorite).toBe(true);
+    expect(load<Track[]>("playback.remote.queue", [])[2].favorite).toBe(true);
   });
   it.each(["next", "previous"] as const)(
     "ignores delayed old status during remote %s",
@@ -199,9 +217,10 @@ describe("player behavior", () => {
         }),
       } as Response;
     });
-    p.next();
+    p.select(1);
     await flush();
-    p.next();
+    p.select(0);
+    p.select(2);
     await flush();
     expect(selections).toEqual([1]);
     first.resolve({ ok: true, json: async () => ({ ok: true }) } as Response);
@@ -238,29 +257,60 @@ describe("player behavior", () => {
     expect(p.state.index).toBe(1);
     expect(attempts).toBe(2);
   });
-  it.each([false, true])(
-    "stops playback when selecting AirPlay (previously playing=%s)",
-    async (playing) => {
+  it.each(["play", "pause", "stop"])(
+    "joins a %s receiver and restores the browser queue offline, including after reload",
+    async (state) => {
       const p = new Player();
-      p.state = {
-        ...p.state,
-        queue: [track("one"), track("two")],
-        index: 1,
-        position: 1.25,
-        playing,
-      };
-      const remote = vi.spyOn(p, "remote").mockResolvedValue(undefined);
-      vi.spyOn(p, "syncRemote").mockResolvedValue(undefined);
-      await p.startRemote(["speaker"]);
-      expect(remote).toHaveBeenCalledWith(
-        expect.objectContaining({
-          action: "start",
+      p.replace([track("local-a"), track("local-b")], 1, "album");
+      await flush();
+      p.seek(0.75);
+      p.repeat();
+      await p.shuffle();
+      p.timer(3, false);
+      const local = p.state;
+      const pending = deferred<Response>();
+      vi.mocked(fetch).mockReset().mockReturnValueOnce(pending.promise);
+      const join = p.selectOutput("speaker");
+      await flush();
+      expect(p.state.playing).toBe(true);
+      const remote = speaker(state);
+      if (state === "stop") remote.queue = [];
+      pending.resolve(response(remote));
+      await join;
+      expect(p.state).toMatchObject({
+        remote: true,
+        queue: remote.queue,
+        playing: state === "play",
+        repeat: "single",
+        shuffle: false,
+        position: 0.5,
+        volume: 0.23,
+        deadline: remote.deadline,
+      });
+      const restored = new Player();
+      expect(restored.state.remote).toBe(true);
+      for (const client of [p, restored]) {
+        client.local();
+        expect(client.state).toMatchObject({
+          remote: false,
           playing: false,
+          shuffle: true,
+          repeat: "all",
           index: 1,
-          position: 0,
-        }),
-      );
-      expect(remote).toHaveBeenCalledWith({ action: "stop" });
+          position: 0.75,
+          volume: local.volume,
+          deadline: local.deadline,
+          gainContext: "album",
+        });
+        expect(client.state.queue.map((t) => t.id)).toEqual([
+          "local-a",
+          "local-b",
+        ]);
+        await client.syncRemote();
+      }
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(fetch).mock.calls[0][1]?.method).toBe("GET");
+      expect(new Player().state.remote).toBe(false);
     },
   );
   it("keeps the selected album track through stale remote updates", async () => {
@@ -334,7 +384,7 @@ describe("player behavior", () => {
         volume: 0.75,
         queue: queued ? [track("one")] : [],
       };
-      await p.startRemote(["speaker"]);
+      await p.selectOutput("speaker");
       expect(p.state.remote).toBe(true);
       expect(p.state.volume).toBe(0.23);
       expect(commands.some((command) => command.action === "volume")).toBe(
@@ -364,31 +414,54 @@ describe("player behavior", () => {
     expect(p.state.volumeKnown).toBe(false);
     expect(p.state.playing).toBe(false);
   });
-  it("selects remote outputs before a track and sends later playback to them", async () => {
+  it("switches receivers with only an outputs command and keeps the shared queue", async () => {
     const p = new Player();
-    const remote = vi.spyOn(p, "remote").mockResolvedValue(undefined);
-    vi.spyOn(p, "syncRemote").mockResolvedValue(undefined);
-    await p.startRemote(["speaker"]);
-    expect(remote.mock.calls).toEqual([
-      [{ action: "outputs", outputs: ["speaker"] }],
-    ]);
-    expect(p.state.remote).toBe(true);
-    expect(p.state.loading).toBe(false);
-    expect(p.state.playing).toBe(false);
+    const stopped = {
+      ...speaker("stop"),
+      outputId: "other",
+      player: { state: "stop", item_progress_ms: 0 },
+    };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response(speaker()))
+      .mockResolvedValueOnce(response({ ok: true }))
+      .mockResolvedValueOnce(response(stopped));
+    await p.selectOutput("other");
+    expect(
+      vi.mocked(fetch).mock.calls.map(([, options]) => options?.method),
+    ).toEqual(["GET", "POST", "GET"]);
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))).toEqual(
+      { action: "outputs", outputs: ["other"] },
+    );
+    expect(p.state).toMatchObject({
+      remote: true,
+      playing: false,
+      loading: false,
+      position: 0,
+      queue: [track("remote")],
+    });
     expect(new Player().state.remote).toBe(true);
+    const remote = vi.spyOn(p, "remote").mockResolvedValue();
     p.replace([track("one")]);
-    await flush();
     expect(remote).toHaveBeenCalledWith(
       expect.objectContaining({ action: "start", ids: ["one"] }),
     );
-    expect(fetch).not.toHaveBeenCalled();
   });
-  it("keeps local output when selecting a speaker fails with an empty queue", async () => {
+  it("keeps playing locally when the output change cannot be confirmed", async () => {
     const p = new Player();
-    vi.spyOn(p, "remote").mockRejectedValue(new Error("unavailable"));
-    await p.startRemote(["speaker"]);
-    expect(p.state.remote).toBe(false);
-    expect(p.state.loading).toBe(false);
+    p.replace([track("local")]);
+    await flush();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response(speaker()))
+      .mockResolvedValueOnce(response({}))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await p.selectOutput("other");
+    expect(p.state).toMatchObject({
+      remote: false,
+      playing: true,
+      loading: false,
+      error: "offline",
+    });
+    expect(p.state.queue[0].id).toBe("local");
   });
   it("reuses iOS media playback across pause and track changes with gain enabled", async () => {
     const audioSession = { type: "auto" };
@@ -555,6 +628,7 @@ describe("player behavior", () => {
       json: async () => ({ ...base, queue }),
     } as Response);
     const p = new Player();
+    p.state.remote = true;
     await p.syncRemote();
     const reference = p.state.queue;
     vi.mocked(fetch).mockResolvedValueOnce({
@@ -572,27 +646,23 @@ describe("player behavior", () => {
     const p = new Player();
     p.state.remote = true;
     p.state.repeat = "off";
-    let finish!: () => void;
-    vi.spyOn(p, "remote").mockImplementation(
-      () =>
-        new Promise<undefined>((resolve) => {
-          finish = () => resolve(undefined);
+    const command = deferred<Response>();
+    vi.mocked(fetch)
+      .mockReturnValueOnce(command.promise)
+      .mockResolvedValue(
+        response({
+          ...speaker(),
+          player: { state: "play", repeat: "all" },
         }),
-    );
-    vi.mocked(fetch).mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        configured: true,
-        player: { state: "play", repeat: "off" },
-        index: 0,
-      }),
-    } as Response);
+      );
     p.repeat();
-    await Promise.resolve();
+    await flush();
     await p.syncRemote();
     expect(p.state.repeat).toBe("all");
-    finish();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    command.resolve(response({}));
     await flush();
+    expect(p.state.repeat).toBe("all");
   });
   it("updates progress and enables controls before queue submission completes", async () => {
     const p = new Player();
@@ -615,24 +685,24 @@ describe("player behavior", () => {
     const p = new Player();
     p.state.remote = true;
     p.state.queue = [track("one")];
-    let finish!: () => void;
-    const remote = vi.spyOn(p, "remote").mockImplementation(async (body) => {
-      if ((body as { action: string }).action === "start") {
-        await new Promise<void>((resolve) => {
-          finish = resolve;
-        });
-      }
-      return {};
-    });
-    const starting = p.startRemote();
-    await Promise.resolve();
+    const command = deferred<Response>();
+    vi.mocked(fetch)
+      .mockReturnValueOnce(command.promise)
+      .mockResolvedValueOnce(response({}))
+      .mockResolvedValueOnce(response({ ...speaker("stop"), queue: [] }));
+    const starting = p.startRemote(["one"], 0, "track");
+    await flush();
     p.clear();
-    finish();
+    command.resolve(response({}));
     await starting;
+    await flush();
     expect(
-      remote.mock.calls.map(([body]) => (body as { action: string }).action),
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([, o]) => o?.method === "POST")
+        .map(([, o]) => JSON.parse(String(o?.body)).action),
     ).toEqual(["start", "clear"]);
-    expect(p.state.loading).toBe(false);
+    expect(p.state).toMatchObject({ loading: false, queue: [] });
   });
   it("seeks repeatedly with replay gain without refetching or reverting position", async () => {
     save("preferences", { ...defaults, gain: "track", preamp: 2 });
@@ -931,71 +1001,138 @@ it("does not restart AirPlay when local ReplayGain preferences change", () => {
   expect(start).not.toHaveBeenCalled();
 });
 
-it("keeps local modes across remote status updates and restores them when returning", async () => {
+it("keeps remote selected through a timeout and resumes polling after reconnect", async () => {
   const p = new Player();
-  p.repeat();
-  p.shuffle();
-  vi.mocked(fetch).mockResolvedValueOnce({
-    ok: true,
-    json: async () => ({
-      configured: true,
-      player: { state: "play", repeat: "single", shuffle: false },
-      queue: [track("a")],
-      index: 0,
-    }),
-  } as Response);
-  await p.syncRemote();
-  expect(p.state.remote).toBe(true);
-  expect(p.state.repeat).toBe("single");
-  expect(p.state.shuffle).toBe(false);
-  vi.spyOn(p, "remote").mockResolvedValue({});
-  await p.local();
-  expect(p.state.repeat).toBe("all");
-  expect(p.state.shuffle).toBe(true);
-  expect(load("playback.localModes", {})).toEqual({
-    repeat: "all",
-    shuffle: true,
-  });
-});
-it("starts AirPlay without sending local modes or conversion rules", async () => {
-  const p = new Player();
-  p.state.queue = [track("a")];
-  p.repeat();
-  p.shuffle();
-  const remote = vi.spyOn(p, "remote").mockResolvedValue({});
-  vi.spyOn(p, "syncRemote").mockResolvedValue();
-  await p.startRemote(["speaker"]);
-  const commands = remote.mock.calls.map(
-    ([body]) => body as Record<string, unknown>,
-  );
-  expect(commands.map((c) => c.action)).not.toContain("repeat");
-  expect(commands.map((c) => c.action)).not.toContain("shuffle");
-  expect(commands.find((c) => c.action === "start")).not.toHaveProperty(
-    "ruleSet",
-  );
-});
-
-it("silently switches a remote queue to local output when the server becomes unreachable", async () => {
-  const p = new Player();
-  p.state.remote = true;
-  p.state.playing = true;
-  p.state.queue = [track("a")];
+  vi.mocked(fetch).mockResolvedValueOnce(response(speaker()));
+  await p.selectOutput("speaker");
   vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Failed to fetch"));
   await p.syncRemote();
-  expect(p.state).toMatchObject({ remote: false, playing: false, error: "" });
-  expect(p.state.queue[0].id).toBe("a");
-  for (const client of [p, new Player()]) {
-    vi.mocked(fetch).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        configured: true,
-        player: { state: "play" },
-        queue: [track("other")],
-        index: 0,
-      }),
-    } as Response);
-    await client.syncRemote();
-    expect(client.state.remote).toBe(false);
-    expect(client.state.queue[0].id).toBe("a");
-  }
+  expect(p.state).toMatchObject({ remote: true, error: "offline" });
+  const remote = speaker();
+  remote.player.item_progress_ms = 1250;
+  vi.mocked(fetch).mockResolvedValueOnce(response(remote));
+  await p.syncRemote();
+  expect(p.state).toMatchObject({ remote: true, error: "", position: 1.25 });
+  expect(new Player().state.remote).toBe(true);
+});
+
+it("restores local playback when AirPlay is explicitly disabled", async () => {
+  const p = new Player();
+  p.add([track("local")]);
+  vi.mocked(fetch).mockResolvedValueOnce(response(speaker()));
+  await p.selectOutput("speaker");
+  vi.mocked(fetch).mockResolvedValueOnce(
+    response({ configured: false, player: { state: "stop" } }),
+  );
+  await p.syncRemote();
+  expect(p.state.remote).toBe(false);
+  expect(p.state.queue[0].id).toBe("local");
+});
+
+it("keeps consecutive relative skips in order, including in shuffle mode", async () => {
+  const p = new Player();
+  p.state = {
+    ...p.state,
+    remote: true,
+    shuffle: true,
+    queue: [track("1"), track("2")],
+  };
+  vi.mocked(fetch).mockResolvedValue(response(speaker()));
+  p.next();
+  p.next();
+  p.previous();
+  await vi.advanceTimersByTimeAsync(0);
+  const commands = vi
+    .mocked(fetch)
+    .mock.calls.filter(([, o]) => o?.method === "POST");
+  expect(commands.map(([, o]) => JSON.parse(String(o?.body)).action)).toEqual([
+    "next",
+    "next",
+    "previous",
+  ]);
+});
+
+it("ignores late status after leaving the remote output", async () => {
+  const p = new Player();
+  p.add([track("local")]);
+  vi.mocked(fetch).mockResolvedValueOnce(response(speaker()));
+  await p.selectOutput("speaker");
+  const pending = deferred<Response>();
+  vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+  const polling = p.syncRemote();
+  p.local();
+  pending.resolve(response(speaker()));
+  await polling;
+  expect(p.state.remote).toBe(false);
+  expect(p.state.queue[0].id).toBe("local");
+});
+
+it("keeps legacy remote snapshots out of the restored local queue", () => {
+  save("playback", {
+    remote: true,
+    queue: [track("remote")],
+    index: 0,
+    position: 1,
+  });
+  save("playback.localModes", { shuffle: true, repeat: "all" });
+  const p = new Player();
+  expect(p.state.remote).toBe(true);
+  p.local();
+  expect(p.state).toMatchObject({
+    queue: [],
+    position: 0,
+    repeat: "all",
+    shuffle: true,
+    remote: false,
+  });
+});
+
+it("cancels a pending join when the browser output is reselected", async () => {
+  const p = new Player();
+  p.replace([track("local")]);
+  await flush();
+  const request = deferred<Response>();
+  vi.mocked(fetch).mockReset().mockReturnValueOnce(request.promise);
+  const joining = p.selectOutput("other");
+  await flush();
+  p.local();
+  request.resolve(response(speaker()));
+  await joining;
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(p.state).toMatchObject({
+    remote: false,
+    playing: true,
+    queue: [track("local")],
+  });
+});
+
+it("invalidates pending browse selections on a new choice, skip or output change", async () => {
+  const p = new Player();
+  const first = p.beginSelectionLookup();
+  const second = p.beginSelectionLookup();
+  expect(first.aborted).toBe(true);
+  vi.mocked(fetch).mockResolvedValue(response(speaker()));
+  await p.selectOutput("speaker");
+  expect(second.aborted).toBe(true);
+  const third = p.beginSelectionLookup();
+  p.next();
+  expect(third.aborted).toBe(true);
+  const fourth = p.beginSelectionLookup();
+  p.local();
+  expect(fourth.aborted).toBe(true);
+});
+
+it("restores local shuffle history after reloading in remote mode", async () => {
+  const p = new Player();
+  p.replace([track("a"), track("b"), track("c")]);
+  await p.shuffle();
+  p.select(2);
+  await flush();
+  vi.mocked(fetch).mockResolvedValueOnce(response(speaker()));
+  await p.selectOutput("speaker");
+  const restored = new Player();
+  restored.local();
+  expect(restored.state.playedIds).toEqual(["a", "c"]);
+  restored.previous();
+  expect(restored.state.index).toBe(0);
 });

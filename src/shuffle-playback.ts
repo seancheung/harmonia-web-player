@@ -1,3 +1,11 @@
+export interface ShuffleHistory {
+  visited: string[];
+  remaining: string[];
+  history: string[];
+  cursor: number;
+  newRound: boolean;
+}
+
 // Previewing a track for gapless preloading must not consume it.
 export class ShufflePlayback {
   private visited = new Set<string>();
@@ -5,6 +13,26 @@ export class ShufflePlayback {
   private history: string[] = [];
   private cursor = -1;
   private newRound = false;
+
+  constructor(saved?: ShuffleHistory) {
+    if (saved) {
+      this.visited = new Set(saved.visited);
+      this.remaining = [...saved.remaining];
+      this.history = [...saved.history];
+      this.cursor = saved.cursor;
+      this.newRound = saved.newRound;
+    }
+  }
+
+  snapshot(): ShuffleHistory {
+    return {
+      visited: this.playedIds,
+      remaining: [...this.remaining],
+      history: [...this.history],
+      cursor: this.cursor,
+      newRound: this.newRound,
+    };
+  }
 
   get playedIds(): string[] {
     return [...this.visited];

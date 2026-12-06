@@ -3,6 +3,7 @@ import {
   useMergeRefs,
   useTransitionStyles,
 } from "@floating-ui/react";
+import { Link } from "@tanstack/react-router";
 import {
   Airplay,
   Clock3,
@@ -22,20 +23,124 @@ import {
   Type,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Cover, FavoriteButton, IconButton, Modal } from "./components";
 import { useApp } from "./context";
 import { DialogPresence } from "./dialog-presence";
 import type { TextKey } from "./i18n";
-import { api, duration, formatMembers, lyricsLines } from "./model";
+import { api, duration, formatMembers, lyricsLines, type Track } from "./model";
 import { isNetworkFailure, player } from "./player";
 import { QueueList } from "./queue-list";
 import { SeekControl } from "./seek-control";
+import { TrackDetails } from "./track-details";
 import { VolumeControl } from "./volume-control";
+
+function NowPlayingMetadata({
+  track,
+  closePanel,
+}: {
+  track?: Track;
+  closePanel: () => void;
+}) {
+  const { t, lib, prefs } = useApp();
+  const [details, setDetails] = useState<Track>();
+  const [resolved, setResolved] = useState<Track>();
+  const credited = track?.artists?.length
+    ? track.artists
+    : track?.artist && track.artist === track.albumArtist
+      ? track.albumArtists
+      : undefined;
+  // Older queues may have only artist names. Persisted queues also omit raw tags.
+  const lookup =
+    details ?? (track?.artist && !credited?.length ? track : undefined);
+  const id = lookup?.id;
+  const revision = lookup?.revision;
+  useEffect(() => {
+    setResolved(undefined);
+    if (!id) return;
+    const controller = new AbortController();
+    void api<{ items: Track[] }>(
+      "/tracks/resolve",
+      "POST",
+      { ids: [id] },
+      controller.signal,
+    )
+      .then(({ items }) => {
+        const item = items[0];
+        if (!controller.signal.aborted && item?.id === id && !item.missing)
+          setResolved(item);
+      })
+      .catch(() => {}); // Keep the queue snapshot available offline.
+    return () => controller.abort();
+  }, [id, revision, prefs.api, prefs.token]);
+  const artists = credited?.length
+    ? credited
+    : resolved && resolved.id === track?.id
+      ? resolved.artists
+      : undefined;
+  return (
+    <div>
+      <strong>
+        {track ? (
+          <button
+            type="button"
+            className="now-playing-title"
+            aria-haspopup="dialog"
+            title={t("details")}
+            onClick={() => {
+              closePanel();
+              setDetails(track);
+            }}
+          >
+            {track.title ||
+              track.filename ||
+              (track.missing ? t("missing") : track.id)}
+          </button>
+        ) : (
+          t("nothingPlaying")
+        )}
+      </strong>
+      <p>
+        {artists?.length
+          ? artists.map((artist, index) => (
+              <Fragment key={artist.id}>
+                {index > 0 && " / "}
+                <Link
+                  to="/$section/$detail"
+                  params={{ section: "artists", detail: artist.id }}
+                  onClick={closePanel}
+                >
+                  {artist.name}
+                </Link>
+              </Fragment>
+            ))
+          : track
+            ? formatMembers(track.artist, lib.tagSeparators) ||
+              t("unknownArtist")
+            : t("playerHint")}
+      </p>
+      <DialogPresence>
+        {details && (
+          <TrackDetails
+            track={resolved?.id === details.id ? resolved : details}
+            close={() => setDetails(undefined)}
+          />
+        )}
+      </DialogPresence>
+    </div>
+  );
+}
 
 export function PlayerBar() {
   const s = useSyncExternalStore(player.subscribe, player.snapshot);
-  const { t, setFavorite, prefs, airplayAvailable, lib } = useApp();
+  const { t, setFavorite, prefs, airplayAvailable } = useApp();
   const [panel, setPanel] = useState<
     "queue" | "lyrics" | "output" | "sleep" | null
   >(null);
@@ -57,7 +162,8 @@ export function PlayerBar() {
   const [devicesLoading, setDevicesLoading] = useState(true);
   const [deviceSearch, setDeviceSearch] = useState(0);
   const selectionEdited = useRef(false);
-  const [selected, setSelected] = useState<string[]>([]);
+  // null selects this browser. undefined awaits a choice or the server output.
+  const [selected, setSelected] = useState<string | null>();
   const [pin, setPin] = useState("");
   const [localOnly, setLocalOnly] = useState(true);
   const [pairID, setPairID] = useState("");
@@ -106,7 +212,7 @@ export function PlayerBar() {
         previous.focus();
     };
   }, [panel, panelMounted]);
-  const lines = lyricsLines(lyrics);
+  const lines = useMemo(() => lyricsLines(lyrics), [lyrics]);
   const activeLine = lines.reduce(
     (last, l, i) => (l.time !== null && l.time <= s.position ? i : last),
     -1,
@@ -134,7 +240,7 @@ export function PlayerBar() {
           : "smooth",
         block: "center",
       });
-  }, [activeLine, panel]);
+  }, [activeLine, panel, panelMounted, lines]);
   useEffect(() => {
     if (panel !== "output") return;
     setDevices([]);
@@ -142,11 +248,12 @@ export function PlayerBar() {
     setPairID("");
     const offline = () => {
       setDevices([]);
-      setSelected([]);
+      setSelected((current) =>
+        player.snapshot().remote && current !== null ? undefined : null,
+      );
       setPairID("");
       setDeviceError("");
       setLocalOnly(true);
-      player.serverDisconnected();
     };
     if (navigator.onLine === false) {
       offline();
@@ -179,8 +286,8 @@ export function PlayerBar() {
         if (!r.error && !selectionEdited.current)
           setSelected(
             player.snapshot().remote
-              ? (r.outputs || []).filter((d) => d.selected).map((d) => d.id)
-              : [],
+              ? r.outputs?.find((d) => d.selected)?.id
+              : null,
           );
       })
       .catch((e) => {
@@ -211,10 +318,11 @@ export function PlayerBar() {
     } catch (error) {
       if (isNetworkFailure(error)) {
         setLocalOnly(true);
-        setSelected([]);
+        setSelected((current) =>
+          player.snapshot().remote && current !== null ? undefined : null,
+        );
         setDevices([]);
         setPairID("");
-        player.serverDisconnected();
       } else {
         setDeviceError(error instanceof Error ? error.message : String(error));
       }
@@ -225,20 +333,7 @@ export function PlayerBar() {
       <footer className="player-bar">
         <div className="now-playing">
           <Cover track={track} />
-          <div>
-            <strong>
-              {track?.title || track?.filename || t("nothingPlaying")}
-            </strong>
-            <p>
-              {(track &&
-                formatMembers(
-                  track.artist,
-                  lib.tagSeparators,
-                  track.artists,
-                )) ||
-                t("playerHint")}
-            </p>
-          </div>
+          <NowPlayingMetadata track={track} closePanel={() => setPanel(null)} />
           {track && favoriteButton}
         </div>
         <div className="playback-controls">
@@ -352,17 +447,13 @@ export function PlayerBar() {
           >
             <Type size={18} />
           </IconButton>
-          {airplayAvailable !== false && (
+          {(airplayAvailable !== false || s.remote) && (
             <IconButton
-              label={`${t("output")}: ${t(s.remote ? "output" : "local")}`}
+              label={`${t("output")}: ${t(s.remote ? "remotePlayback" : "local")}`}
               active={s.remote}
               onClick={() => {
                 selectionEdited.current = false;
-                setSelected(
-                  s.remote
-                    ? devices.filter((d) => d.selected).map((d) => d.id)
-                    : [],
-                );
+                setSelected(s.remote ? undefined : null);
                 setDeviceError("");
                 setLocalOnly(true);
                 setPanel("output");
@@ -555,21 +646,21 @@ export function PlayerBar() {
           <Modal title={t("output")} close={() => setPanel(null)}>
             <button
               type="button"
-              className={`output-option ${!selected.length ? "active" : ""}`}
-              aria-pressed={!selected.length}
+              className={`output-option ${selected === null ? "active" : ""}`}
+              aria-pressed={selected === null}
               onClick={() => {
                 selectionEdited.current = true;
-                setSelected([]);
+                setSelected(null);
               }}
             >
               <MonitorSpeaker size={24} />
               <span>{t("local")}</span>
-              {!selected.length && <span>✓</span>}
+              {selected === null && <span>✓</span>}
             </button>
             {!localOnly && (
               <section className="output-discovery" aria-busy={devicesLoading}>
                 <div className="output-discovery-header">
-                  <span>AirPlay</span>
+                  <span>{t("remotePlayback")}</span>
                   <button
                     type="button"
                     className="output-refresh"
@@ -590,17 +681,19 @@ export function PlayerBar() {
                         type="radio"
                         name="airplay-output"
                         disabled={!!device.unsupported_reason}
-                        checked={selected.includes(device.id)}
-                        onChange={(e) => {
+                        checked={selected === device.id}
+                        onChange={() => {
                           selectionEdited.current = true;
-                          setSelected(e.target.checked ? [device.id] : []);
+                          setSelected(device.id);
                         }}
                       />
                       <Airplay size={20} />
                       {device.name}
-                      {device.type && (
-                        <span className="help">{device.type}</span>
-                      )}
+                      <span className="help">
+                        {[device.type, device.selected && t("currentOutput")]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
                       {device.unsupported_reason && (
                         <span
                           className="help"
@@ -670,16 +763,10 @@ export function PlayerBar() {
               <button
                 type="button"
                 className="primary"
-                disabled={s.loading && selected.length > 0}
+                disabled={selected === undefined}
                 onClick={() => {
-                  setDevices((items) =>
-                    items.map((d) => ({
-                      ...d,
-                      selected: selected.includes(d.id),
-                    })),
-                  );
-                  if (selected.length) void player.startRemote(selected);
-                  else if (s.remote) void player.local();
+                  if (selected === null) player.local();
+                  else if (selected) void player.selectOutput(selected);
                   setPanel(null);
                 }}
               >

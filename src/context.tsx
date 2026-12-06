@@ -85,6 +85,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const t = (key: TextKey) => (prefs.language === "zh" ? zh : en)[key];
   const setPrefs = (patch: Partial<Preferences>) => {
     const next = { ...prefs, ...load("preferences", {}), ...patch };
+    if (next.api !== prefs.api || next.token !== prefs.token) player.local();
     save("preferences", next);
     updatePrefs(next);
   };

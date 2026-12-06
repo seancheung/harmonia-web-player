@@ -1229,6 +1229,20 @@ a.track-album:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.now-playing-title {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+}
+.now-playing-title:hover,
+.now-playing p a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
 .now-playing p {
   font-size: 10px;
   color: var(--muted);
@@ -1635,6 +1649,7 @@ a.track-album:hover {
   flex: 1;
 }
 .lyrics-scroll > button {
+  white-space: pre-line;
   display: block;
   width: 100%;
   text-align: left;

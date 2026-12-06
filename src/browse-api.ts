@@ -70,23 +70,49 @@ export async function playBrowse(
   mode: "album" | "track" = "track",
   shuffled = false,
 ) {
-  const { ids } = await api<{ ids: string[] }>(
-    `/queue/query?query=${encodeURIComponent(JSON.stringify(shuffled ? { ...query, start: undefined } : query))}`,
-  );
-  const items: Track[] = [];
-  for (let offset = 0; offset < ids.length; offset += 200) {
-    const batch = await api<{ items: Track[] }>("/tracks/resolve", "POST", {
-      ids: ids.slice(offset, offset + 200),
-    });
-    items.push(...batch.items);
-  }
-  const tracks = items.filter((track) => !track.missing);
-  const index = shuffled
-    ? Math.floor(Math.random() * tracks.length)
-    : Math.max(
-        0,
-        tracks.findIndex((track) => track.id === query.start),
+  const signal = player.beginSelectionLookup();
+  try {
+    const { ids } = await api<{ ids: string[] }>(
+      `/queue/query?query=${encodeURIComponent(JSON.stringify(shuffled ? { ...query, start: undefined } : query))}`,
+      "GET",
+      undefined,
+      signal,
+    );
+    if (signal.aborted) return;
+    if (player.state.remote) {
+      const index = shuffled
+        ? Math.floor(Math.random() * ids.length)
+        : query.start
+          ? ids.indexOf(query.start)
+          : 0;
+      if (!ids.length || index < 0) return;
+      if (shuffled && !player.state.shuffle) await player.shuffle();
+      if (!signal.aborted) await player.startRemote(ids, index, mode);
+      return;
+    }
+    const items: Track[] = [];
+    for (let offset = 0; offset < ids.length; offset += 200) {
+      const batch = await api<{ items: Track[] }>(
+        "/tracks/resolve",
+        "POST",
+        {
+          ids: ids.slice(offset, offset + 200),
+        },
+        signal,
       );
-  if (shuffled && !player.state.shuffle) await player.shuffle();
-  player.replace(tracks, index, mode);
+      if (signal.aborted) return;
+      items.push(...batch.items);
+    }
+    const tracks = items.filter((track) => !track.missing);
+    const index = shuffled
+      ? Math.floor(Math.random() * tracks.length)
+      : query.start
+        ? tracks.findIndex((track) => track.id === query.start)
+        : 0;
+    if (index < 0) return;
+    if (shuffled && !player.state.shuffle) await player.shuffle();
+    if (!signal.aborted) player.replace(tracks, index, mode);
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  }
 }

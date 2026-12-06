@@ -26,6 +26,7 @@ export interface Track {
   artists?: { id: string; name: string }[];
   album: string;
   albumArtist: string;
+  albumArtists?: { id: string; name: string }[];
   albumId: string;
   genre: string;
   year: number;
@@ -387,7 +388,15 @@ export function lyricsLines(text: string) {
     } else if (line.trim() && !/^\[\w+:/.test(line))
       lines.push({ time: null, text: line });
   }
-  return lines.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity));
+  lines.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity));
+  const cues: typeof lines = [];
+  for (const line of lines) {
+    const previous = cues.at(-1);
+    if (line.time !== null && previous?.time === line.time)
+      previous.text += `\n${line.text}`;
+    else cues.push(line);
+  }
+  return cues;
 }
 
 export type PlaylistFilter = "all" | "normal" | "smart";
