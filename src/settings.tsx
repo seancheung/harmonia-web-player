@@ -80,6 +80,24 @@ export function SettingsPage() {
   const [url, setURL] = useState(prefs.api);
   const [token, setToken] = useState(prefs.token);
   const [connecting, setConnecting] = useState(false);
+  const [serverVersion, setServerVersion] = useState("");
+  useEffect(() => {
+    setServerVersion("");
+    if (connecting) return;
+    const controller = new AbortController();
+    void api<{ version?: string }>(
+      "/health",
+      "GET",
+      undefined,
+      controller.signal,
+    )
+      .then(({ version }) => {
+        if (!controller.signal.aborted && typeof version === "string")
+          setServerVersion(version.trim());
+      })
+      .catch(() => {}); // Version information is optional on older servers.
+    return () => controller.abort();
+  }, [prefs.api, prefs.token, connecting]);
   async function connect() {
     if (connecting) return;
     setConnecting(true);
@@ -149,7 +167,12 @@ export function SettingsPage() {
             <h2 id="client-settings">{t("clientSettings")}</h2>
           </header>
           <section className="settings-section">
-            <h3>{t("connection")}</h3>
+            <div className="section-heading">
+              <h3>{t("connection")}</h3>
+              <span className="muted">
+                {t("serverVersion")} {serverVersion || "—"}
+              </span>
+            </div>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
