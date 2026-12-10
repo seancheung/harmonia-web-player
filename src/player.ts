@@ -16,6 +16,8 @@ import {
   setPlaybackSession,
 } from "./system-media";
 
+const playCountThresholdSeconds = 30;
+
 export interface Playback {
   queue: Track[];
   playedIds: string[];
@@ -395,7 +397,7 @@ export class Player {
     if (newSession || !this.session) {
       this.session = sessionID();
       this.listened = 0;
-      this.seeked = false;
+      this.seeked = position > 0;
       this.counted = false;
     }
     try {
@@ -495,7 +497,7 @@ export class Player {
     };
     audio.onseeked = () => {
       if (generation !== this.generation) return;
-      this.seeked = true;
+      // User seeks are marked in seek(); resuming the same session also fires this event.
       this.lastTick = performance.now();
       this.emit({ position: audio.currentTime });
     };
@@ -627,6 +629,12 @@ export class Player {
     }
   }
   private ended() {
+    // Natural playback from the beginning includes the audio after the last timer tick.
+    if (!this.seeked) {
+      const end = this.currentBuffer?.duration ?? this.audio?.currentTime;
+      if (end !== undefined && Number.isFinite(end))
+        this.listened = Math.max(this.listened, end);
+    }
     this.report(true);
     if (this.state.waiting) {
       this.pause();
@@ -1012,8 +1020,11 @@ export class Player {
     const t = this.state.queue[this.state.index];
     if (!t || this.counted || !this.session) return;
     if (
-      this.listened >= 15 ||
-      (t.duration > 0 && t.duration < 15 && completed && !this.seeked)
+      this.listened >= playCountThresholdSeconds ||
+      (t.duration > 0 &&
+        t.duration < playCountThresholdSeconds &&
+        completed &&
+        !this.seeked)
     ) {
       this.counted = true;
       void api(`/tracks/${t.id}/played`, "POST", {

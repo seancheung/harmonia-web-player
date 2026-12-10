@@ -342,7 +342,7 @@ export const en = {
   tag: "Other tag",
   tagName: "Tag name",
   recentCount:
-    "Only listening time counts: 15 seconds, or a complete short track.",
+    "Only listening time counts: 30 seconds, or a complete track shorter than 30 seconds.",
   savedView: "View preferences are saved on this browser.",
 } as const;
 export type TextKey = keyof typeof en;
@@ -679,6 +679,6 @@ export const zh: Record<TextKey, string> = {
   fullText: "完整标签文本",
   tag: "其他标签",
   tagName: "标签名称",
-  recentCount: "实际聆听满 15 秒，或完整听完不足 15 秒的曲目，才会计数。",
+  recentCount: "实际聆听满 30 秒，或完整听完不足 30 秒的曲目，才会计数。",
   savedView: "此浏览器会保留各视图的偏好设置。",
 };
