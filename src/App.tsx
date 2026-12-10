@@ -268,6 +268,9 @@ function PlaylistDialog({
   const [name, setName] = useState(existing?.name || "");
   const [smartRule, setSmartRule] = useState(rule || existing?.rule);
   const [field, setField] = useState(existing?.sort || sort);
+  const [trackLimit, setTrackLimit] = useState(
+    existing?.trackLimit?.toString() ?? "",
+  );
   const [direction, setDirection] = useState(existing?.desc ?? desc);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -296,6 +299,8 @@ function PlaylistDialog({
                   name,
                   smart: !!smartRule,
                   rule: smartRule,
+                  trackLimit:
+                    smartRule && trackLimit ? Number(trackLimit) : undefined,
                   sort: field,
                   desc: direction,
                 },
@@ -326,12 +331,24 @@ function PlaylistDialog({
               <SortControl
                 field={field}
                 desc={direction}
-                fields={trackSort}
+                fields={smartPlaylistSort}
                 onChange={(s, d) => {
                   setField(s);
                   setDirection(d);
                 }}
               />
+              <label>
+                {t("trackLimit")}
+                <input
+                  type="number"
+                  min={1}
+                  max={Number.MAX_SAFE_INTEGER}
+                  step={1}
+                  placeholder={t("unlimited")}
+                  value={trackLimit}
+                  onChange={(e) => setTrackLimit(e.target.value)}
+                />
+              </label>
             </>
           )}
           <footer>
@@ -363,6 +380,7 @@ const trackSort = [
   "disc",
   "number",
 ];
+const smartPlaylistSort = [...trackSort, "random"];
 function SortControl({
   field,
   desc,
@@ -391,6 +409,7 @@ function SortControl({
         ))}
       </Select>
       <IconButton
+        disabled={field === "random"}
         label={t(desc ? "desc" : "asc")}
         onClick={() => onChange(field, !desc)}
       >
@@ -1146,7 +1165,7 @@ function Browse({
             <SortControl
               field={playlist?.smart ? playlist.sort : viewSort}
               desc={playlist?.smart ? playlist.desc : view.desc}
-              fields={sortFields}
+              fields={playlist?.smart ? smartPlaylistSort : sortFields}
               titleLabel={groupMode ? "name" : "title"}
               onChange={(sort, desc) => {
                 if (playlist?.smart) {

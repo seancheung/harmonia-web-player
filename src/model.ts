@@ -67,6 +67,7 @@ export interface Playlist {
   id: string;
   name: string;
   smart: boolean;
+  trackLimit?: number;
   rule?: Rule;
   sort: string;
   desc: boolean;
