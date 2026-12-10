@@ -488,6 +488,8 @@ function Browse({
     run,
     notice,
     setFavorite,
+    isNotInterested,
+    setNotInterested,
   } = useApp();
   const positionKey = JSON.stringify([
     prefs.api,
@@ -586,7 +588,9 @@ function Browse({
   const [smart, setSmart] = useState(false);
   const [newPlaylist, setNewPlaylist] = useState(false);
   const [editing, setEditing] = useState<Playlist>();
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<Map<string, "manual" | "all">>(
+    new Map(),
+  );
   const [adding, setAdding] = useState<Track[]>();
   useEffect(() => {
     if (adding) void reloadPlaylists("normal");
@@ -626,7 +630,7 @@ function Browse({
   useEffect(() => {
     if (previousFilters.current !== filters) {
       setPage(1);
-      setSelected(new Set());
+      setSelected(new Map());
     }
     previousFilters.current = filters;
   }, [filters]);
@@ -732,9 +736,12 @@ function Browse({
     query: BrowseQuery,
     mode: "album" | "track" = "track",
     shuffled = false,
-  ) => void playBrowse(query, mode, shuffled).catch((e) => notice(e.message));
+  ) =>
+    void playBrowse(query, mode, shuffled).catch((e) =>
+      notice(t(e.message as TextKey) || e.message),
+    );
   useEffect(() => {
-    setSelected(new Set());
+    setSelected(new Map());
   }, [page]);
   const link = (sec: string, id?: string) =>
     id
@@ -793,6 +800,16 @@ function Browse({
           >
             {track.favorite ? "✓ " : ""}
             {t("favorite")}
+          </button>
+          <button
+            type="button"
+            disabled={track.missing}
+            onClick={() => {
+              void setNotInterested(track);
+              close();
+            }}
+          >
+            {t(isNotInterested(track) ? "undoNotInterested" : "notInterested")}
           </button>
           <button
             type="button"
@@ -1062,7 +1079,11 @@ function Browse({
                 type="button"
                 onClick={() =>
                   setSelected(
-                    new Set(tracks.filter((t) => !t.missing).map((t) => t.id)),
+                    new Map(
+                      tracks
+                        .filter((t) => !t.missing)
+                        .map((t) => [t.id, selected.get(t.id) ?? "all"]),
+                    ),
                   )
                 }
               >
@@ -1071,12 +1092,24 @@ function Browse({
               <button type="button" onClick={() => setAdding(selectedTracks)}>
                 {t("addToPlaylist")}
               </button>
-              <button type="button" onClick={() => player.add(selectedTracks)}>
+              <button
+                type="button"
+                onClick={() => {
+                  const items = selectedTracks.filter(
+                    (track) =>
+                      !prefs.skipNotInterested ||
+                      !isNotInterested(track) ||
+                      selected.get(track.id) === "manual",
+                  );
+                  if (items.length) player.add(items);
+                  else notice(t("noAutoTracks"));
+                }}
+              >
                 {t("addQueue")}
               </button>
               <IconButton
                 label={t("clear")}
-                onClick={() => setSelected(new Set())}
+                onClick={() => setSelected(new Map())}
               >
                 <X size={16} />
               </IconButton>
@@ -1097,7 +1130,7 @@ function Browse({
                   onClick={() => {
                     setSelectedDisc(disc);
                     setPage(1);
-                    setSelected(new Set());
+                    setSelected(new Map());
                   }}
                 >
                   {disc === null ? t("allDiscs") : `CD ${disc}`}
@@ -1481,7 +1514,7 @@ function Browse({
               )}
               {pageTracks.map((track, i) => (
                 <article
-                  className={`track-row ${track.missing ? "is-missing" : ""} ${playback.queue[playback.index]?.id === track.id ? "is-current" : ""}`}
+                  className={`track-row ${isNotInterested(track) ? "not-interested" : ""} ${track.missing ? "is-missing" : ""} ${playback.queue[playback.index]?.id === track.id ? "is-current" : ""}`}
                   key={track.id}
                 >
                   {!view.grid && (
@@ -1493,8 +1526,8 @@ function Browse({
                         checked={selected.has(track.id)}
                         onChange={(e) =>
                           setSelected((prev) => {
-                            const next = new Set(prev);
-                            if (e.target.checked) next.add(track.id);
+                            const next = new Map(prev);
+                            if (e.target.checked) next.set(track.id, "manual");
                             else next.delete(track.id);
                             return next;
                           })

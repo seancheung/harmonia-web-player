@@ -169,3 +169,28 @@ it("submits remote browse IDs directly with the selected album index", async () 
     player.state.remote = false;
   }
 });
+
+it("includes marked tracks when skipping is off and does not replace the queue for an empty automatic selection", async () => {
+  vi.stubGlobal("localStorage", {
+    getItem: () => JSON.stringify({ api: "", skipNotInterested: false }),
+  });
+  const items = [{ id: "marked", notInterested: true }];
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ids: ["marked"] })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ items })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ids: [] })));
+  vi.stubGlobal("fetch", fetch);
+  await playBrowse({ section: "tracks" });
+  const url = new URL(fetch.mock.calls[0][0], "http://localhost");
+  expect(JSON.parse(url.searchParams.get("query") ?? "{}")).toMatchObject({
+    includeNotInterested: true,
+  });
+  expect(player.replace).toHaveBeenCalledWith(items, 0, "track");
+  vi.stubGlobal("localStorage", { getItem: () => null });
+  await expect(
+    playBrowse({ section: "tracks" }, "track", true),
+  ).rejects.toThrow("noAutoTracks");
+  expect(player.replace).toHaveBeenCalledTimes(1);
+  expect(player.shuffle).not.toHaveBeenCalled();
+});

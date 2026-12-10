@@ -18,7 +18,7 @@ import { PlayingArtworkStatus } from "./playing-waveform";
 import { ThemeToggle } from "./theme-toggle";
 
 export function HomePage() {
-  const { t, notice } = useApp();
+  const { t, notice, isNotInterested, prefs } = useApp();
   const playback = useSyncExternalStore(player.subscribe, player.snapshot);
   const {
     data,
@@ -37,6 +37,18 @@ export function HomePage() {
   const frequent = data?.frequent || [],
     unheard = data?.unheard || [],
     topArtists = data?.artists || [];
+  const playTrack = (tracks: Track[], track: Track) => {
+    const selection = tracks.filter(
+      (item) =>
+        item.id === track.id ||
+        !prefs.skipNotInterested ||
+        !isNotInterested(item),
+    );
+    player.replace(
+      selection,
+      selection.findIndex((item) => item.id === track.id),
+    );
+  };
   const trackSection = (title: TextKey, tracks: Track[]) => (
     <section className="home-section" aria-label={t(title)}>
       <div className="home-section-heading">
@@ -51,13 +63,16 @@ export function HomePage() {
       </div>
       {tracks.length ? (
         <div className="home-tracks">
-          {tracks.map((track, index) => (
-            <article className="home-track" key={track.id}>
+          {tracks.map((track) => (
+            <article
+              className={`home-track ${isNotInterested(track) ? "not-interested" : ""}`}
+              key={track.id}
+            >
               <button
                 className="track-art home-cover"
                 type="button"
                 aria-label={`${t("play")} ${track.title || track.filename}`}
-                onClick={() => player.replace(tracks, index)}
+                onClick={() => playTrack(tracks, track)}
               >
                 <Cover track={track} />
                 {playback.queue[playback.index]?.id === track.id ? (
@@ -73,7 +88,7 @@ export function HomePage() {
                 <button
                   className="home-title"
                   type="button"
-                  onClick={() => player.replace(tracks, index)}
+                  onClick={() => playTrack(tracks, track)}
                 >
                   {track.title || track.filename}
                 </button>
@@ -190,7 +205,9 @@ export function HomePage() {
                               sort: "number",
                             },
                             "album",
-                          ).catch((e) => notice(e.message))
+                          ).catch((e) =>
+                            notice(t(e.message as TextKey) || e.message),
+                          )
                         }
                       >
                         <Cover
@@ -277,7 +294,9 @@ export function HomePage() {
                           void playBrowse({
                             section: "artists",
                             detail: artist.id,
-                          }).catch((e) => notice(e.message))
+                          }).catch((e) =>
+                            notice(t(e.message as TextKey) || e.message),
+                          )
                         }
                       >
                         <Play size={18} />

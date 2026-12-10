@@ -41,6 +41,7 @@ export interface Track {
   size: number;
   revision: string;
   favorite: boolean;
+  notInterested?: boolean;
   playCount: number;
   lastPlayed: number;
   missing: boolean;
@@ -90,6 +91,7 @@ export interface RuleSet {
   rules: Conversion[];
 }
 export interface Library {
+  notInterestedIds?: string[];
   sources: Source[];
   playlists: Playlist[];
   ruleSets: RuleSet[];
@@ -106,6 +108,7 @@ export interface Preferences {
   glassBlur: number;
   glassOpacity: number;
   glassPopups: boolean;
+  skipNotInterested: boolean;
   waveform: boolean;
   gain: "off" | "track" | "album" | "auto";
   preamp: number;
@@ -125,6 +128,7 @@ export const defaults: Preferences = {
   glassBlur: 20,
   glassOpacity: 80,
   glassPopups: false,
+  skipNotInterested: true,
   waveform: false,
   gain: "off",
   preamp: 0,

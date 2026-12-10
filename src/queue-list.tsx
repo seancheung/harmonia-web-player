@@ -20,7 +20,7 @@ export const QueueList = memo(function QueueList({
   playing: boolean;
   open: boolean;
 }) {
-  const { t, lib } = useApp();
+  const { t, lib, isNotInterested } = useApp();
   const played = new Set(playedIds);
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({
@@ -44,7 +44,7 @@ export const QueueList = memo(function QueueList({
             <div
               key={row.key}
               data-index={i}
-              className={`queue-item ${i === index ? "is-current" : ""}`}
+              className={`queue-item ${isNotInterested(item) ? "not-interested" : ""} ${i === index ? "is-current" : ""}`}
               style={{
                 position: "absolute",
                 top: 0,

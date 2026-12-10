@@ -1,6 +1,8 @@
 import {
   type Artwork,
   api,
+  defaults,
+  load,
   type Playlist,
   type Rule,
   type Track,
@@ -72,20 +74,28 @@ export async function playBrowse(
 ) {
   const signal = player.beginSelectionLookup();
   try {
+    const includeNotInterested =
+      load("preferences", defaults).skipNotInterested === false;
+    const selection = {
+      ...query,
+      start: shuffled ? undefined : query.start,
+      includeNotInterested: includeNotInterested || undefined,
+    };
     const { ids } = await api<{ ids: string[] }>(
-      `/queue/query?query=${encodeURIComponent(JSON.stringify(shuffled ? { ...query, start: undefined } : query))}`,
+      `/queue/query?query=${encodeURIComponent(JSON.stringify(selection))}`,
       "GET",
       undefined,
       signal,
     );
     if (signal.aborted) return;
+    if (!ids.length) throw new Error("noAutoTracks");
     if (player.state.remote) {
       const index = shuffled
         ? Math.floor(Math.random() * ids.length)
         : query.start
           ? ids.indexOf(query.start)
           : 0;
-      if (!ids.length || index < 0) return;
+      if (index < 0) return;
       if (shuffled && !player.state.shuffle) await player.shuffle();
       if (!signal.aborted) await player.startRemote(ids, index, mode);
       return;
@@ -103,7 +113,14 @@ export async function playBrowse(
       if (signal.aborted) return;
       items.push(...batch.items);
     }
-    const tracks = items.filter((track) => !track.missing);
+    const tracks = items.filter(
+      (track) =>
+        !track.missing &&
+        (includeNotInterested ||
+          !track.notInterested ||
+          (!shuffled && track.id === query.start)),
+    );
+    if (!tracks.length) throw new Error("noAutoTracks");
     const index = shuffled
       ? Math.floor(Math.random() * tracks.length)
       : query.start

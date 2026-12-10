@@ -414,6 +414,16 @@ export function SettingsPage() {
             <label className="check">
               <input
                 type="checkbox"
+                checked={prefs.skipNotInterested}
+                onChange={(e) =>
+                  preference("skipNotInterested", e.target.checked)
+                }
+              />
+              {t("skipNotInterested")}
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
                 checked={prefs.protect}
                 onChange={(e) => preference("protect", e.target.checked)}
               />
@@ -423,7 +433,12 @@ export function SettingsPage() {
               type="button"
               className="subtle"
               onClick={() =>
-                setPrefs({ gain: "off", preamp: 0, protect: true })
+                setPrefs({
+                  gain: "off",
+                  preamp: 0,
+                  protect: true,
+                  skipNotInterested: defaults.skipNotInterested,
+                })
               }
             >
               {t("reset")}

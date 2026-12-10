@@ -4,6 +4,7 @@ import {
   startTransition,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -18,6 +19,7 @@ import {
   type Playlist,
   type Preferences,
   save,
+  type Track,
 } from "./model";
 import { cachedPage, fetchPage, invalidatePages } from "./page-cache";
 import { player } from "./player";
@@ -37,6 +39,8 @@ interface Context {
     fn: () => Promise<unknown>,
     scope?: "library" | "playlists",
   ) => Promise<boolean>;
+  isNotInterested: (track: Track) => boolean;
+  setNotInterested: (track: Track) => Promise<void>;
   setFavorite: (
     id: string,
     favorite: boolean,
@@ -192,6 +196,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (request === playlistVersion.current) setToast(errorMessage(e));
     }
   }
+  const markedIds = useMemo(
+    () => lib.notInterestedIds && new Set(lib.notInterestedIds),
+    [lib.notInterestedIds],
+  );
+  const isNotInterested = (track: Track) =>
+    markedIds?.has(track.id) ?? !!track.notInterested;
+  async function setNotInterested(track: Track) {
+    const connection = load("preferences", defaults);
+    const marked = !isNotInterested(track);
+    try {
+      await api(`/tracks/${track.id}/not-interested`, "PUT", {
+        notInterested: marked,
+      });
+      const latest = load("preferences", defaults);
+      if (latest.api !== connection.api || latest.token !== connection.token)
+        return;
+      setLib((current) => {
+        if (!current.notInterestedIds) return current;
+        const ids = new Set(current.notInterestedIds);
+        if (marked) ids.add(track.id);
+        else ids.delete(track.id);
+        return { ...current, notInterestedIds: [...ids] };
+      });
+      await reload();
+    } catch (e) {
+      const message = errorMessage(e);
+      setToast(t(message as TextKey) || message);
+    }
+  }
   async function setFavorite(
     id: string,
     favorite: boolean,
@@ -339,6 +372,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         busy,
         run,
         setFavorite,
+        isNotInterested,
+        setNotInterested,
         savePlaylist,
       }}
     >

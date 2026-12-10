@@ -1072,6 +1072,11 @@ a.track-album:hover {
   display: flex;
   gap: 3px;
 }
+.track-row.not-interested > :not(.track-actions),
+.home-track.not-interested > *,
+.queue-item.not-interested > button:first-child {
+  opacity: 0.55;
+}
 .is-missing .track-main {
   opacity: 0.5;
 }
