@@ -622,7 +622,7 @@ p {
   height: 26px;
 }
 .modal .sort-control {
-  margin-top: 16px;
+  margin-block: 16px;
 }
 .modal .sort-control .select-control {
   background-color: var(--bg);
