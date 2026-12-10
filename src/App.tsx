@@ -494,7 +494,7 @@ function Browse({
   const viewPreferenceKey = albumDetail
     ? "view.albums.detail"
     : `view.${section}`;
-  const [view, setView] = useState<ViewPrefs>(() => ({
+  const [baseView, setView] = useState<ViewPrefs>(() => ({
     ...load<ViewPrefs>(viewPreferenceKey, {
       grid: ["albums", "artists"].includes(section),
       sort: albumDetail
@@ -579,6 +579,11 @@ function Browse({
   const [detailAlbums, setDetailAlbums] = useState(
     previousPosition?.albums ?? (section === "artists" || section === "genres"),
   );
+  const artistAlbumView = section === "artists" && !!detail && detailAlbums;
+  const [artistAlbumSort, setArtistAlbumSort] = useState(() =>
+    load("view.artists.detail.albumSort", { sort: "year", desc: false }),
+  );
+  const view = artistAlbumView ? { ...baseView, ...artistAlbumSort } : baseView;
   const [selectedDisc, setSelectedDisc] = useState<number | null>(
     previousPosition?.disc ?? null,
   );
@@ -1153,6 +1158,10 @@ function Browse({
                       desc,
                     }),
                   );
+                } else if (artistAlbumView) {
+                  setArtistAlbumSort({ sort, desc });
+                  save("view.artists.detail.albumSort", { sort, desc });
+                  setPage(1);
                 } else updateView({ sort, desc });
               }}
             />

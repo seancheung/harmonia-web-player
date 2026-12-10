@@ -163,10 +163,10 @@ function NowPlayingMetadata({
 export function PlayerBar() {
   const s = useSyncExternalStore(player.subscribe, player.snapshot);
   const { t, setFavorite, prefs, airplayAvailable } = useApp();
-  const [panel, setPanel] = useState<
+  const [selectedPanel, setPanel] = useState<
     "queue" | "lyrics" | "output" | "sleep" | null
   >(null);
-  const [lyrics, setLyrics] = useState("");
+  const [lyrics, setLyrics] = useState<{ key: string; text: string }>();
   const [minutes, setMinutes] = useState(30);
   const [finish, setFinish] = useState(false);
   const [devices, setDevices] = useState<
@@ -190,6 +190,16 @@ export function PlayerBar() {
   const [localOnly, setLocalOnly] = useState(true);
   const [pairID, setPairID] = useState("");
   const track = s.queue[s.index];
+  const lyricsKey = JSON.stringify([
+    prefs.api,
+    prefs.token,
+    track?.id,
+    track?.revision,
+  ]);
+  const lyricsText = lyrics?.key === lyricsKey ? lyrics.text : "";
+  const lines = useMemo(() => lyricsLines(lyricsText), [lyricsText]);
+  const hasLyrics = lines.some((line) => line.text.length > 0);
+  const panel = selectedPanel === "lyrics" && !hasLyrics ? null : selectedPanel;
   const favoriteButton = (
     <FavoriteButton
       label={t("favorite")}
@@ -234,26 +244,26 @@ export function PlayerBar() {
         previous.focus();
     };
   }, [panel, panelMounted]);
-  const lines = useMemo(() => lyricsLines(lyrics), [lyrics]);
   const activeLine = lines.reduce(
     (last, l, i) => (l.time !== null && l.time <= s.position ? i : last),
     -1,
   );
   useEffect(() => {
-    let cancelled = false;
-    setLyrics("");
-    if (track)
-      void api<{ lyrics: string }>(`/tracks/${track.id}/lyrics`)
-        .then((r) => {
-          if (!cancelled) setLyrics(r.lyrics);
-        })
-        .catch(() => {
-          if (!cancelled) setLyrics("");
-        });
-    return () => {
-      cancelled = true;
-    };
-  }, [track?.id, track?.revision]);
+    setLyrics(undefined);
+    if (!track) return;
+    const controller = new AbortController();
+    void api<{ lyrics: string }>(
+      `/tracks/${track.id}/lyrics`,
+      "GET",
+      undefined,
+      controller.signal,
+    )
+      .then(({ lyrics: text }) => {
+        if (!controller.signal.aborted) setLyrics({ key: lyricsKey, text });
+      })
+      .catch(() => {}); // Leave the lyrics control disabled when loading fails.
+    return () => controller.abort();
+  }, [lyricsKey]);
   useEffect(() => {
     if (panel === "lyrics")
       currentLine.current?.scrollIntoView({
@@ -473,6 +483,7 @@ export function PlayerBar() {
           <IconButton
             label={t("lyrics")}
             active={panel === "lyrics"}
+            disabled={!hasLyrics}
             onClick={() => setPanel(panel === "lyrics" ? null : "lyrics")}
           >
             <Type size={18} />

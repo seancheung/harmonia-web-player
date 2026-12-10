@@ -567,9 +567,15 @@ export class Player {
         if (!queue[i].missing && !this.failed.has(queue[i].id)) return i;
     return -1;
   }
-  private async preload() {
-    this.cancelNext();
+  private async preload(keepMatching = false) {
     const next = this.candidate();
+    if (
+      keepMatching &&
+      next === this.nextIndex &&
+      (this.nextSource || this.preloadController)
+    )
+      return;
+    this.cancelNext();
     if (
       next < 0 ||
       this.state.waiting ||
@@ -583,6 +589,7 @@ export class Player {
     const generation = this.generation;
     const controller = new AbortController();
     this.preloadController = controller;
+    this.nextIndex = next;
     try {
       let buffer: AudioBuffer;
       if (t.id === this.state.queue[this.state.index]?.id)
@@ -600,7 +607,6 @@ export class Player {
       )
         return;
       this.nextBuffer = buffer;
-      this.nextIndex = next;
       const when = this.start + this.currentBuffer.duration - this.offset;
       if (when <= this.context.currentTime) return;
       const source = this.context.createBufferSource();
@@ -616,6 +622,8 @@ export class Player {
       source.start(when);
     } catch {
       /* A failed prefetch is handled by normal playback, without changing format. */
+    } finally {
+      if (this.preloadController === controller) this.preloadController = null;
     }
   }
   private ended() {
@@ -850,7 +858,7 @@ export class Player {
       void this.remote({
         action: "append",
         ids: tracks.filter((t) => !t.missing).map((t) => t.id),
-        position: next ? this.state.index + 1 : this.state.queue.length,
+        position: next ? this.state.index + 1 : -1,
       }).catch(() => {});
       return;
     }
@@ -861,9 +869,11 @@ export class Player {
       0,
       ...tracks.filter((t) => !t.missing),
     );
+    const sameNextTrack =
+      queue[this.nextIndex] === this.state.queue[this.nextIndex];
     this.emit({ queue });
     if (wasEmpty) this.resetShuffle();
-    void this.preload();
+    void this.preload(sameNextTrack);
     this.persist();
   }
   move(from: number, to: number) {

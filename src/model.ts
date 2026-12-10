@@ -372,21 +372,47 @@ export function replayGain(
 }
 export const duration = (seconds: number) =>
   `${Math.floor((seconds || 0) / 60)}:${String(Math.floor((seconds || 0) % 60)).padStart(2, "0")}`;
+function neteaseLyricLine(line: string, offset: number) {
+  try {
+    const { t, c } = JSON.parse(line);
+    if (
+      !Number.isFinite(t) ||
+      t < 0 ||
+      !Array.isArray(c) ||
+      !c.every((part) => typeof part?.tx === "string")
+    )
+      return;
+    const text = c.map((part) => part.tx).join("");
+    if (text.trim()) return { time: t / 1000 + offset, text };
+  } catch {
+    // An unrecognized metadata line has no display text.
+  }
+}
+
 export function lyricsLines(text: string) {
   const lines: { time: number | null; text: string }[] = [];
   let offset = 0;
-  const offsetMatch = text.match(/\[offset:([+-]?\d+)\]/);
+  const offsetMatch = text.match(
+    /^[^\S\r\n]*\[offset:([+-]?\d+)\][^\S\r\n]*$/m,
+  );
   if (offsetMatch) offset = Number(offsetMatch[1]) / 1000;
   for (const line of text.split(/\r?\n/)) {
-    const times = [...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    const trimmed = line.trim();
+    if (trimmed.startsWith("{")) {
+      const cue = neteaseLyricLine(trimmed, offset);
+      if (cue) lines.push(cue);
+      continue;
+    }
+    if (trimmed.startsWith("<")) continue;
+    const times = [...trimmed.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    if (trimmed.startsWith("[") && times[0]?.index !== 0) continue;
     if (times.length) {
       for (const t of times)
         lines.push({
           time: Number(t[1]) * 60 + Number(t[2]) + offset,
           text: line.replace(/\[[^\]]*\]/g, "").trim(),
         });
-    } else if (line.trim() && !/^\[\w+:/.test(line))
-      lines.push({ time: null, text: line });
+    } else if (trimmed) lines.push({ time: null, text: line });
   }
   lines.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity));
   const cues: typeof lines = [];

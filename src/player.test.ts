@@ -763,6 +763,9 @@ describe("player behavior", () => {
     expect(p.state.playing).toBe(true);
     expect(starts).toHaveLength(2);
     expect(starts[1] - starts[0]).toBe(2);
+    p.add([track("three")]);
+    await flush();
+    expect(starts).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(2100);
     expect(p.state.index).toBe(1);
     expect(p.state.playing).toBe(true);
@@ -774,6 +777,7 @@ describe("player behavior", () => {
     await flush();
     p.add([track("three")], true);
     await flush();
+    expect(starts).toHaveLength(3);
     expect(p.state.queue.map((t) => t.id)).toEqual(["one", "three", "two"]);
     expect(p.state.index).toBe(0);
     expect(p.state.playing).toBe(true);

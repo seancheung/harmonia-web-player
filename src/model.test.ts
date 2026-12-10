@@ -150,6 +150,26 @@ describe("playback metadata", () => {
       { time: null, text: "Plain text" },
     ]);
   });
+  it("renders timed NetEase credits as text and skips unsupported records", () => {
+    const lyrics = [
+      ' {"t":0,"c":[{"tx":"作词: "},{"tx":"刘志宏","li":"https://example.com/cover.jpg","or":"orpheus://artist/1"}]}',
+      '{"t":1250,"c":[{"tx":"作曲: "},{"tx":"甲"},{"tx":"/"},{"tx":"乙"}]}',
+      "[00:01.25]同一时间",
+      '{"other":"[offset:9000][00:30]"}',
+      '{"t":"1000","c":[{"tx":"invalid"}]}',
+      '{"t":1000,"c":[{"li":"image"}]}',
+      '{"t":2000,"c":[{"tx":" "}]}',
+      "{bad JSON",
+      "[3000,500](3000,500,0)word",
+      "[offset:250]",
+      "普通歌词",
+    ].join("\n");
+    expect(lyricsLines(lyrics)).toEqual([
+      { time: 0.25, text: "作词: 刘志宏" },
+      { time: 1.5, text: "作曲: 甲/乙\n同一时间" },
+      { time: null, text: "普通歌词" },
+    ]);
+  });
 });
 
 it("filters BPM aliases numerically, keys as text, and excludes text case-insensitively", () => {
