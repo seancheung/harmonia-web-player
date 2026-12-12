@@ -164,7 +164,7 @@ export function invalidatePages() {
   pending.clear();
   window.dispatchEvent(new Event("harmonia:pages"));
 }
-export function usePage<T>(path: string) {
+export function usePage<T>(path: string, { restoreScroll = true } = {}) {
   const key = identity(path);
   const [state, setState] = useState<{ key: string; data?: T; error: string }>({
     key,
@@ -207,14 +207,15 @@ export function usePage<T>(path: string) {
   }, [key, path]);
   const restored = useRef("");
   useEffect(() => {
+    if (!restoreScroll) return;
     const save = () => scrollPositions.set(key, window.scrollY);
     window.addEventListener("scroll", save, { passive: true });
     return () => window.removeEventListener("scroll", save);
-  }, [key]);
+  }, [key, restoreScroll]);
   const data =
     state.key === key ? state.data : (memory.get(key)?.data as T | undefined);
   useEffect(() => {
-    if (data !== undefined && restored.current !== key) {
+    if (restoreScroll && data !== undefined && restored.current !== key) {
       restored.current = key;
       const position = scrollPositions.get(key) || 0;
       const frame = requestAnimationFrame(() =>
@@ -222,7 +223,7 @@ export function usePage<T>(path: string) {
       );
       return () => cancelAnimationFrame(frame);
     }
-  }, [key, data]);
+  }, [key, data, restoreScroll]);
   return {
     data,
     loading: data === undefined && !(state.key === key && state.error),

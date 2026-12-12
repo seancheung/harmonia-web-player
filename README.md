@@ -140,6 +140,7 @@ For AirPlay on Linux, use the [server's host-network Compose example](https://gi
 ## Features
 
 - Albums, artists, genres, tracks, favorites, recent plays and source-relative folder navigation.
+- Listening reports with period comparisons, calendar history, rankings, discovery lists and year highlights.
 - Grid/list preferences, stable sorting, per-view 25/50/100 pagination, and full-result playback snapshots.
 - Recursive all/any filter groups, full-text metadata comparisons and exact source/folder conditions.
 - Ordinary and smart playlists, atomic batch additions, missing entries, cleanup and cross-page position moves.
@@ -150,6 +151,16 @@ For AirPlay on Linux, use the [server's host-network Compose example](https://gi
 - English/Simplified Chinese resources, light/dark/system themes and custom colors.
 
 All Chinese source text lives in `src/i18n.ts`. Comments, identifiers and documentation use English.
+
+## Playback report
+
+Open **Playback report** next to **Recently played**. The default covers the last 30 days, including today. Choose the last 7 days, this or last month, this year, a prior year, or custom dates up to 3,660 days. Dates use the browser’s time zone. Comparisons use the preceding period of the same length when enough earlier records exist. Year views highlight the first recorded track, most played artist and busiest day.
+
+Select a day to see individual plays, including repeats, newest first. Longer ranges show monthly totals. Select a month to browse its calendar. The report also shows listening streaks, time of day, weekdays, genres, release decades, first plays and all-time library coverage. Collaborations and multi-genre tracks count once per credited artist or genre.
+
+Track, artist and album rankings include up to 20 entries each. New discoveries are tracks first recorded this period and heard on at least two days. Other lists show tracks played on at least three days and still outside favorites, rediscoveries after at least 90 days, increases over the prior period and single-day repeats. Select a track in a ranking or unfinished album to start playback there. Use the heart to favorite a track or the track menu to play it next or add it to the queue.
+
+The report uses recorded plays from all devices connected to the server. A play counts after 30 seconds of actual listening, or after playing a shorter track through without seeking. Clearing **Recently played** keeps reports, play counts and favorites. Deploy the matching server before the client. The report requires `GET /api/playback-report`.
 
 ## Playback details
 

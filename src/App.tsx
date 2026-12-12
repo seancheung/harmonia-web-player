@@ -15,6 +15,7 @@ import {
   ArrowRightFromLine,
   ArrowUpNarrowWide,
   ArrowUpRight,
+  ChartNoAxesColumn,
   ChevronLeft,
   ChevronRight,
   Columns3,
@@ -93,6 +94,8 @@ import {
 import { TrackDetails } from "./track-details";
 import "./styles.css";
 
+const ReportPage = React.lazy(() => import("./report"));
+
 const sections = [
   { id: "home", icon: House },
   { id: "albums", icon: Disc3 },
@@ -102,6 +105,7 @@ const sections = [
   { id: "folders", icon: Folder },
   { id: "favorites", icon: Heart },
   { id: "recent", icon: History },
+  { id: "report", icon: ChartNoAxesColumn },
   { id: "playlists", icon: ListMusic },
 ] as const;
 function Shell() {
@@ -439,7 +443,7 @@ const browsePositions = new Map<
   }
 >();
 function BrowsePage() {
-  const { prefs } = useApp();
+  const { prefs, t } = useApp();
   const { preset } = useSearch({ strict: false });
   const params = useParams({ strict: false }) as {
     section?: string;
@@ -447,6 +451,14 @@ function BrowsePage() {
   };
   const section = params.section || "home";
   if (section === "home") return <HomePage />;
+  if (section === "report")
+    return (
+      <React.Suspense
+        fallback={<LibrarySkeleton label={t("loadingLibrary")} />}
+      >
+        <ReportPage key={JSON.stringify([prefs.api, prefs.token])} />
+      </React.Suspense>
+    );
   if (section === "settings") return <SettingsPage />;
   return (
     <Browse
