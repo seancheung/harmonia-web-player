@@ -43,6 +43,7 @@ export interface Track {
   favorite: boolean;
   notInterested?: boolean;
   playCount: number;
+  independentPlayCount?: number;
   lastPlayed: number;
   missing: boolean;
   cover: string;
@@ -117,6 +118,7 @@ export interface Preferences {
   failure: "skip" | "stop";
   api: string;
   token: string;
+  playbackScope?: string;
 }
 export const defaults: Preferences = {
   language: "zh",
@@ -146,19 +148,62 @@ export function load<T>(key: string, fallback: T): T {
     return fallback;
   }
 }
+export function randomID() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) =>
+    value.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+// A random connection marker lets a tab verify its saved progress without
+// putting credentials or a token digest in session storage, including on HTTP.
+export function playbackScope() {
+  const prefs = load("preferences", defaults);
+  if (!prefs.api && !prefs.token) return "default";
+  if (!prefs.playbackScope) {
+    try {
+      save("preferences", prefs);
+      return load("preferences", defaults).playbackScope;
+    } catch {
+      return undefined;
+    }
+  }
+  return prefs.playbackScope;
+}
+
 export function save(key: string, value: unknown) {
+  if (key === "preferences") {
+    const next = value as Preferences;
+    const old = load("preferences", defaults);
+    value = {
+      ...next,
+      playbackScope:
+        old.api === next.api && old.token === next.token && old.playbackScope
+          ? old.playbackScope
+          : randomID(),
+    };
+  }
   localStorage.setItem(`harmonia.${key}`, JSON.stringify(value));
+}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
 }
 export async function api<T>(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
+  keepalive = false,
 ): Promise<T> {
   const p = load("preferences", defaults);
   const res = await fetch(`${p.api}/api${path}`, {
     method,
     signal,
+    keepalive,
     headers: {
       "Content-Type": "application/json",
       ...(p.token ? { Authorization: `Bearer ${p.token}` } : {}),
@@ -169,12 +214,12 @@ export async function api<T>(
     ? "apiInvalidResponse"
     : "apiServerUnconfigured";
   if (res.headers?.get("Content-Type")?.includes("text/html"))
-    throw new Error(invalidResponse);
+    throw new ApiError(invalidResponse, res.status);
   const data = await res.json().catch(() => {
-    throw new Error(invalidResponse);
+    throw new ApiError(invalidResponse, res.status);
   });
   if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+    throw new ApiError(data?.error || `HTTP ${res.status}`, res.status);
   }
   return data;
 }

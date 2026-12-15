@@ -10,12 +10,18 @@ vi.mock("./player", () => ({
   },
 }));
 
-import { playBrowse } from "./browse-api";
+import { browseOrigin, playBrowse } from "./browse-api";
 import { player } from "./player";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+it("labels search and smart playlist playback without copying the query", () => {
+  const query = { section: "playlists", detail: "private" };
+  expect(browseOrigin(query, true)).toBe("smartPlaylist");
+  expect(browseOrigin(query)).toBe("playlist");
+  expect(browseOrigin({ ...query, search: "private" }, true)).toBe("search");
 });
 it("plays only the server selection, including a start beyond the visible page", async () => {
   vi.stubGlobal("localStorage", { getItem: () => null });
@@ -47,6 +53,7 @@ it("plays only the server selection, including a start beyond the visible page",
     [{ id: "149" }, { id: "150" }],
     1,
     "track",
+    "library",
   );
 });
 it("does not replace playback when selection resolution fails", async () => {
@@ -90,6 +97,7 @@ it("starts shuffle at a random index without rearranging the list", async () => 
     [{ id: "a" }, { id: "b" }, { id: "c" }],
     2,
     "album",
+    "library",
   );
   vi.restoreAllMocks();
 });
@@ -115,7 +123,7 @@ it("resolves 500 tracks in bounded batches while preserving order and selection"
       .slice(1)
       .map((call) => JSON.parse(call[1].body).ids.length),
   ).toEqual([200, 200, 100]);
-  expect(player.replace).toHaveBeenCalledWith(items, 499, "track");
+  expect(player.replace).toHaveBeenCalledWith(items, 499, "track", "library");
 });
 
 it("waits for shuffle mode before starting a new queue", async () => {
@@ -163,6 +171,7 @@ it("submits remote browse IDs directly with the selected album index", async () 
       ["a", "b", "c"],
       1,
       "album",
+      "album",
     );
     expect(player.replace).not.toHaveBeenCalled();
   } finally {
@@ -186,7 +195,7 @@ it("includes marked tracks when skipping is off and does not replace the queue f
   expect(JSON.parse(url.searchParams.get("query") ?? "{}")).toMatchObject({
     includeNotInterested: true,
   });
-  expect(player.replace).toHaveBeenCalledWith(items, 0, "track");
+  expect(player.replace).toHaveBeenCalledWith(items, 0, "track", "library");
   vi.stubGlobal("localStorage", { getItem: () => null });
   await expect(
     playBrowse({ section: "tracks" }, "track", true),

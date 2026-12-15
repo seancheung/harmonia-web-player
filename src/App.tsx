@@ -49,6 +49,7 @@ import React, {
 import {
   type BrowseQuery,
   type BrowsePage as BrowseResponse,
+  browseOrigin,
   browsePath,
   playBrowse,
 } from "./browse-api";
@@ -709,6 +710,10 @@ function Browse({
   const playlist = data?.playlist || lib.playlists.find((p) => p.id === detail);
   const manual = section === "playlists" && !!detail && !playlist?.smart;
   const tracks = data?.items || [];
+  const independentRank =
+    (preset === "topTracks" && tracks[0]?.independentPlayCount !== undefined) ||
+    (preset === "topArtists" &&
+      data?.groups[0]?.independentPlayCount !== undefined);
   const heading =
     (section === "genres" || section === "artists") &&
     data?.heading === "__unknown__"
@@ -748,10 +753,16 @@ function Browse({
     query: BrowseQuery,
     mode: "album" | "track" = "track",
     shuffled = false,
-  ) =>
-    void playBrowse(query, mode, shuffled).catch((e) =>
+  ) => {
+    const smart =
+      query.section === "playlists" &&
+      (playlist?.smart ||
+        pageGroups.some((group) => group.id === query.detail && group.smart));
+    const origin = search.trim() ? "search" : browseOrigin(query, smart);
+    void playBrowse(query, mode, shuffled, origin).catch((e) =>
       notice(t(e.message as TextKey) || e.message),
     );
+  };
   useEffect(() => {
     setSelected(new Map());
   }, [page]);
@@ -1206,7 +1217,10 @@ function Browse({
               </IconButton>
             )}
           </div>
-          {!manual && section !== "recent" && (
+          {independentRank && (
+            <span className="help">{t("independentRank")}</span>
+          )}
+          {!independentRank && !manual && section !== "recent" && (
             <SortControl
               field={playlist?.smart ? playlist.sort : viewSort}
               desc={playlist?.smart ? playlist.desc : view.desc}

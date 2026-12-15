@@ -89,7 +89,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const t = (key: TextKey) => (prefs.language === "zh" ? zh : en)[key];
   const setPrefs = (patch: Partial<Preferences>) => {
     const next = { ...prefs, ...load("preferences", {}), ...patch };
-    if (next.api !== prefs.api || next.token !== prefs.token) player.local();
+    if (next.api !== prefs.api || next.token !== prefs.token)
+      player.changingServer();
     save("preferences", next);
     updatePrefs(next);
   };
@@ -291,6 +292,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void reload();
     void player.syncRemote();
     const listener = () => void reload();
+    const changedConnection = () => {
+      updatePrefs({ ...defaults, ...load("preferences", {}) });
+      void reload();
+    };
     let version = "";
     const foreground = async () => {
       if (document.visibilityState !== "visible") return;
@@ -304,10 +309,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     const timer = window.setInterval(foreground, 30000);
     window.addEventListener("harmonia:library", listener);
+    window.addEventListener("harmonia:connection", changedConnection);
     document.addEventListener("visibilitychange", foreground);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("harmonia:library", listener);
+      window.removeEventListener("harmonia:connection", changedConnection);
       document.removeEventListener("visibilitychange", foreground);
     };
   }, []);

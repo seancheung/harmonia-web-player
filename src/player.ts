@@ -1,10 +1,17 @@
 import { errorMessage } from "./errors";
 import {
+  type EndReason,
+  Listening,
+  type Origin,
+  type Trigger,
+} from "./listening";
+import {
   api,
   defaults,
   load,
   mediaURL,
   type Preferences,
+  playbackScope,
   replayGain,
   save,
   type Track,
@@ -16,10 +23,9 @@ import {
   setPlaybackSession,
 } from "./system-media";
 
-const playCountThresholdSeconds = 30;
-
 export interface Playback {
   queue: Track[];
+  origin: Origin;
   playedIds: string[];
   gainContext: "track" | "album";
   index: number;
@@ -45,6 +51,7 @@ export interface Playback {
 }
 const initial: Playback = {
   queue: [],
+  origin: "unknown",
   playedIds: [],
   gainContext: "track",
   index: 0,
@@ -83,7 +90,11 @@ interface RemoteStatus {
 }
 
 function readPlayback(key: string, remote: boolean): Playback {
-  const saved = load<Partial<Playback>>(key, {});
+  const { scope, ...saved } = load<Partial<Playback> & { scope?: string }>(
+    key,
+    {},
+  );
+  if (scope && scope !== playbackScope()) return { ...initial };
   // Older versions stored whichever queue was visible in the local slot.
   if (!remote && saved.remote)
     return { ...initial, ...load("playback.localModes", {}) };
@@ -152,10 +163,7 @@ export class Player {
     }
     this.emit({ playedIds: this.shufflePlayback.playedIds });
   }
-  private session = "";
-  private listened = 0;
-  private seeked = false;
-  private counted = false;
+  private listening = new Listening();
   private lastTick = performance.now();
   private lastSave = 0;
   private remoteTick = 0;
@@ -177,9 +185,11 @@ export class Player {
       "playback.shuffleHistory",
       undefined,
     );
-    if (history) this.shufflePlayback = new ShufflePlayback(history);
+    if (history && this.state.queue.length)
+      this.shufflePlayback = new ShufflePlayback(history);
     else this.resetShuffle();
     this.localState = this.state;
+    this.listening.restore(this.localState);
     const output = load<string | null | undefined>(
       "playback.remoteServer",
       undefined,
@@ -198,6 +208,7 @@ export class Player {
       },
       pause: () => this.pause(),
       stop: () => {
+        if (!this.state.remote) this.finish("stopped");
         this.pause();
         this.seek(0);
       },
@@ -208,7 +219,36 @@ export class Player {
     });
     setInterval(() => this.tick(), 200);
     window.addEventListener("offline", () => this.serverDisconnected());
-    window.addEventListener("pagehide", () => this.persist());
+    window.addEventListener("online", () => void this.listening.retry());
+    window.addEventListener("storage", (event) => {
+      if (event.key !== null && event.key !== "harmonia.preferences") return;
+      try {
+        const old = event.oldValue ? JSON.parse(event.oldValue) : defaults;
+        const current = this.prefs();
+        if (
+          event.key !== null &&
+          old.api === current.api &&
+          old.token === current.token
+        )
+          return;
+      } catch {
+        /* Discard the old queue if the previous identity is unreadable. */
+      }
+      this.changingServer();
+      window.dispatchEvent(new Event("harmonia:connection"));
+    });
+    window.addEventListener("pagehide", (event) => {
+      if (!this.state.remote) {
+        const position = this.sample();
+        if (position !== undefined) this.emit({ position });
+        this.listening.report(true, event.persisted ? undefined : "unknown");
+        if (!event.persisted) {
+          this.dispose();
+          this.emit({ playing: false, loading: false });
+        }
+      }
+      if (this.state.queue.length) this.persist();
+    });
   }
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -246,10 +286,12 @@ export class Player {
         save("playback.shuffleHistory", this.shufflePlayback.snapshot());
       save(key, {
         ...progress,
+        scope: playbackScope(),
         playing: false,
         loading: false,
         error: "",
       });
+      if (!this.state.remote) this.listening.persist(this.state);
     } catch {
       // Storage quota or privacy settings must not interrupt playback.
     }
@@ -325,6 +367,7 @@ export class Player {
     tracks: Track[],
     index = 0,
     gainContext: "track" | "album" = "track",
+    origin: Origin = "queue",
   ) {
     this.cancelLookup();
     const selected = tracks[index]?.id;
@@ -346,20 +389,23 @@ export class Player {
         queue.map((t) => t.id),
         indexInQueue,
         gainContext,
+        origin,
       );
       return;
     }
+    this.finish("selected");
     this.failed.clear();
     this.cancelEndTimer();
     this.emit({
       queue,
       gainContext,
+      origin,
       index: indexInQueue,
       position: 0,
     });
     this.resetShuffle();
     this.persist();
-    void this.play(true);
+    void this.play("manual");
   }
   reconcile(tracks: Track[]) {
     const byID = new Map(tracks.map((t) => [t.id, t]));
@@ -379,7 +425,7 @@ export class Player {
     });
     this.persist();
   }
-  async play(newSession = false) {
+  async play(trigger?: Trigger, runId?: string) {
     if (this.state.remote) {
       await this.remote({ action: "play" });
       return;
@@ -387,19 +433,16 @@ export class Player {
     const t = this.state.queue[this.state.index];
     if (!t) return;
     if (t.duration > 0 && this.state.position >= t.duration - 0.01) {
+      this.finish("selected");
       this.emit({ position: 0 });
-      newSession = true;
+      trigger = "manual";
     }
     const position = this.state.position;
     this.dispose(prefersMediaElement());
     const generation = this.generation;
     this.emit({ loading: true, error: "", mediaDiagnostics: undefined });
-    if (newSession || !this.session) {
-      this.session = sessionID();
-      this.listened = 0;
-      this.seeked = position > 0;
-      this.counted = false;
-    }
+    if (trigger) this.listening.begin(this.state, trigger, runId);
+    else this.listening.resume(this.state);
     try {
       if (t.missing) throw new Error("missing");
       const ready = this.setup();
@@ -434,6 +477,7 @@ export class Player {
       source.onended = () => this.ended();
       this.source = source;
       source.start(0, this.offset);
+      this.listening.started(this.state);
       this.lastTick = performance.now();
       this.emit({ playing: true, loading: false });
       void this.preload();
@@ -484,11 +528,13 @@ export class Player {
     audio.onpause = () => {
       if (generation !== this.generation || audio.ended || this.state.loading)
         return;
+      this.checkpoint();
       this.emit({ playing: false, position: audio.currentTime });
       this.persist();
     };
     audio.onplaying = () => {
       if (generation !== this.generation) return;
+      this.listening.started(this.state);
       this.lastTick = performance.now();
       this.emit({ playing: true, loading: false });
     };
@@ -519,6 +565,7 @@ export class Player {
     // Start within the user gesture, without waiting for AudioContext.resume().
     await Promise.all([ready, audio.play()]);
     if (generation !== this.generation) return;
+    this.listening.started(this.state);
     this.lastTick = performance.now();
     this.emit({ playing: true, loading: false });
   }
@@ -629,13 +676,12 @@ export class Player {
     }
   }
   private ended() {
-    // Natural playback from the beginning includes the audio after the last timer tick.
-    if (!this.seeked) {
-      const end = this.currentBuffer?.duration ?? this.audio?.currentTime;
-      if (end !== undefined && Number.isFinite(end))
-        this.listened = Math.max(this.listened, end);
+    // A decoded successor can reach its boundary before the storage event.
+    if (!this.listening.matchesConnection()) {
+      this.changingServer();
+      return;
     }
-    this.report(true);
+    const runId = this.finish("completed");
     if (this.state.waiting) {
       this.pause();
       this.emit({
@@ -656,7 +702,12 @@ export class Player {
       this.pause();
       return;
     }
-    if (this.state.repeat !== "single") this.advanceShuffle(next);
+    const trigger =
+      this.state.repeat === "single" && next === this.state.index
+        ? "repeat"
+        : "auto";
+    const nextRun = trigger === "repeat" ? runId : undefined;
+    if (trigger === "auto") this.advanceShuffle(next);
     if (scheduled && this.nextBuffer && this.context && this.currentBuffer) {
       const when = this.start + this.currentBuffer.duration - this.offset;
       this.source?.disconnect();
@@ -671,19 +722,18 @@ export class Player {
       this.nextIndex = -1;
       this.start = when;
       this.offset = 0;
-      this.session = sessionID();
-      this.listened = 0;
-      this.counted = false;
-      this.seeked = false;
       this.lastTick = performance.now();
       this.emit({ index: next, position: 0 });
+      this.listening.begin(this.state, trigger, nextRun);
+      this.listening.started(this.state);
       void this.preload();
     } else {
       this.emit({ index: next, position: 0 });
-      void this.play(true);
+      void this.play(trigger, nextRun);
     }
   }
   private fail(error: unknown, stop = false) {
+    this.finish("error");
     const id = this.state.queue[this.state.index]?.id;
     if (id) this.failed.add(id);
     const name = error instanceof Error ? error.name : "";
@@ -702,7 +752,7 @@ export class Player {
       if (next >= 0) {
         this.advanceShuffle(next);
         this.emit({ index: next, position: 0 });
-        void this.play(true);
+        void this.play("auto");
         return;
       }
     }
@@ -715,7 +765,7 @@ export class Player {
       void this.remote({ action: "pause" });
       return;
     }
-    this.report(false);
+    this.checkpoint();
     let position = this.state.position;
     if (!this.state.loading) {
       if (this.audio) position = this.audio.currentTime;
@@ -733,16 +783,18 @@ export class Player {
     if (this.state.playing) this.pause();
     else void this.play();
   }
-  select(index: number) {
+  select(index: number, trigger: "manual" | "previous" = "manual") {
     this.cancelLookup();
     if (index < 0 || index >= this.state.queue.length) return;
+    if (!this.state.remote)
+      this.finish(trigger === "manual" ? "selected" : "skipped");
     this.cancelEndTimer();
     this.emit({ index, position: 0 });
     if (this.state.remote) void this.remote({ action: "select", index });
     else {
       this.shufflePlayback.select(this.state.queue[index].id);
       this.emit({ playedIds: this.shufflePlayback.playedIds });
-      void this.play(true);
+      void this.play(trigger);
     }
   }
   next() {
@@ -756,10 +808,11 @@ export class Player {
     }
     const next = this.candidate(true);
     if (next >= 0) {
+      this.finish("skipped");
       this.advanceShuffle(next);
       this.cancelEndTimer();
       this.emit({ index: next, position: 0 });
-      void this.play(true);
+      void this.play("next");
     } else this.pause();
   }
   previous() {
@@ -777,13 +830,14 @@ export class Player {
         this.seek(0);
         return;
       }
+      this.finish("skipped");
       this.cancelEndTimer();
       this.emit({
         index: this.state.queue.findIndex((t) => t.id === id),
         position: 0,
       });
-      void this.play(true);
-    } else this.select(Math.max(0, this.state.index - 1));
+      void this.play("previous");
+    } else this.select(Math.max(0, this.state.index - 1), "previous");
   }
   seek(position: number) {
     if (!Number.isFinite(position)) return;
@@ -797,7 +851,8 @@ export class Player {
       });
       return;
     }
-    this.seeked = true;
+    this.sample();
+    this.listening.seek();
     const playing = this.state.playing || this.state.loading;
     if (this.audio && !this.state.loading && this.audio.readyState >= 1) {
       this.audio.currentTime = position;
@@ -879,7 +934,7 @@ export class Player {
     );
     const sameNextTrack =
       queue[this.nextIndex] === this.state.queue[this.nextIndex];
-    this.emit({ queue });
+    this.emit({ queue, ...(wasEmpty && { origin: "queue" }) });
     if (wasEmpty) this.resetShuffle();
     void this.preload(sameNextTrack);
     this.persist();
@@ -906,6 +961,7 @@ export class Player {
       return;
     }
     if (index === this.state.index) {
+      this.finish("stopped");
       this.pause();
       const queue = this.state.queue.filter((_, i) => i !== index);
       this.emit({
@@ -941,6 +997,7 @@ export class Player {
       void this.remote({ action: "clear" }).catch(() => {});
       return;
     }
+    this.finish("stopped");
     this.pause();
     this.emit({ queue: [], index: 0, position: 0 });
     this.resetShuffle();
@@ -969,12 +1026,46 @@ export class Player {
         void this.remote({ action: "timer", deadline: 0, finish: false });
     }
   }
+  // Flush the final fraction of a tick before switching tracks or seeking.
+  private sample() {
+    if (!this.state.playing || this.state.loading || this.audio?.seeking)
+      return;
+    const position =
+      this.audio?.currentTime ??
+      (this.context && this.currentBuffer
+        ? Math.min(
+            this.currentBuffer.duration,
+            this.context.currentTime - this.start + this.offset,
+          )
+        : this.state.position);
+    const now = performance.now();
+    const elapsed = (now - this.lastTick) / 1000;
+    this.lastTick = now;
+    this.listening.advance(
+      Math.min(elapsed + 0.001, position - this.state.position),
+    );
+    return position;
+  }
+  private checkpoint() {
+    const position = this.sample();
+    if (position !== undefined) {
+      this.emit({ position });
+      this.listening.report(true);
+    }
+  }
+  private finish(reason: EndReason) {
+    this.sample();
+    return this.listening.finish(
+      reason,
+      reason === "completed"
+        ? (this.currentBuffer?.duration ?? this.audio?.currentTime)
+        : undefined,
+    );
+  }
   private tick() {
     if (this.state.deadline && !this.state.playing && !this.state.remote)
       this.emit();
     const now = performance.now();
-    const elapsed = (now - this.lastTick) / 1000;
-    this.lastTick = now;
     if (this.state.remote) {
       if (now - this.remoteTick > 1500) {
         this.remoteTick = now;
@@ -982,61 +1073,24 @@ export class Player {
       }
       return;
     }
-    if (this.state.playing && !this.state.loading && !this.audio?.seeking) {
-      const position =
-        this.audio?.currentTime ??
-        (this.context
-          ? this.context.currentTime - this.start + this.offset
-          : this.state.position);
-      if (
-        elapsed < 2 &&
-        (!this.audio ||
-          (!this.audio.paused &&
-            !this.audio.seeking &&
-            this.audio.readyState >= 3))
-      )
-        this.listened += Math.min(
-          elapsed,
-          Math.max(0, position - this.state.position) + 0.02,
-        );
+    const position = this.sample();
+    if (position !== undefined) {
       this.emit({ position });
-      this.report(false);
+      this.listening.report();
     }
     if (this.state.deadline && Date.now() >= this.state.deadline) {
       if (this.state.finish && this.state.playing) {
         this.emit({ deadline: 0, waiting: true });
         this.cancelNext();
       } else {
+        this.finish("timer");
         this.pause();
         this.emit({ deadline: 0, waiting: false });
       }
     }
-    if (now - this.lastSave > 2000) {
+    if (this.state.playing && now - this.lastSave > 2000) {
       this.persist();
       this.lastSave = now;
-    }
-  }
-  private report(completed: boolean) {
-    const t = this.state.queue[this.state.index];
-    if (!t || this.counted || !this.session) return;
-    if (
-      this.listened >= playCountThresholdSeconds ||
-      (t.duration > 0 &&
-        t.duration < playCountThresholdSeconds &&
-        completed &&
-        !this.seeked)
-    ) {
-      this.counted = true;
-      void api(`/tracks/${t.id}/played`, "POST", {
-        session: this.session,
-        seconds: this.listened,
-        completed,
-        seeked: this.seeked,
-      })
-        .then(() => window.dispatchEvent(new Event("harmonia:library")))
-        .catch(() => {
-          this.counted = false;
-        });
     }
   }
   beginSelectionLookup() {
@@ -1052,6 +1106,7 @@ export class Player {
     ids: string[],
     index: number,
     gainContext: Playback["gainContext"],
+    origin: Origin = "queue",
   ) {
     if (!this.state.remote) return;
     this.cancelLookup();
@@ -1062,6 +1117,7 @@ export class Player {
       ids,
       index,
       gainContext,
+      origin,
       position: 0,
       playing: true,
     });
@@ -1085,7 +1141,11 @@ export class Player {
       if (this.lastQueuedCommand === queued) this.lastQueuedCommand = null;
       this.submittedStart = body.action === "start" ? body : null;
       try {
-        await api("/remote", "POST", body, AbortSignal.timeout(300000));
+        const signal = AbortSignal.timeout(300000);
+        if (body.action === "start") {
+          const { origin: _origin, ...legacy } = body;
+          await this.listening.post("/remote", body, legacy, signal);
+        } else await api("/remote", "POST", body, signal);
       } catch (error) {
         if (generation === this.outputGeneration) {
           this.remoteVersion = "";
@@ -1176,6 +1236,27 @@ export class Player {
   }
   private serverDisconnected() {
     if (this.state.remote) this.emit({ error: "offline" });
+  }
+  changingServer() {
+    this.invalidateRemote();
+    this.choosingOutput = false;
+    if (this.state.remote) this.listening.finish("stopped");
+    else this.finish("stopped");
+    this.dispose();
+    const { shuffle, repeat, volume } = this.state.remote
+      ? this.localState
+      : this.state;
+    this.emit({
+      ...initial,
+      volume,
+      shuffle,
+      repeat,
+      audioParameters: undefined,
+      mediaDiagnostics: undefined,
+    });
+    this.resetShuffle();
+    this.localState = this.state;
+    this.listening.persist(this.state);
   }
   local() {
     this.invalidateRemote();
@@ -1277,9 +1358,3 @@ export function isNetworkFailure(error: unknown) {
   );
 }
 export const player = new Player();
-
-function sessionID() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) =>
-    value.toString(16).padStart(2, "0"),
-  ).join("");
-}

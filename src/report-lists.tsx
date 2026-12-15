@@ -28,7 +28,12 @@ function usePlayTrack() {
   return (tracks: Track[], selected: Track, album = false) => {
     const queue = playable(tracks, skip, selected);
     if (!queue.length) return notice(t("noAutoTracks"));
-    player.replace(queue, queue.indexOf(selected), album ? "album" : "track");
+    player.replace(
+      queue,
+      queue.indexOf(selected),
+      album ? "album" : "track",
+      "report",
+    );
   };
 }
 
@@ -275,7 +280,7 @@ function GroupRow({
   chart: "artists" | "albums" | "unfinished";
   onRemaining: () => void;
 }) {
-  const { t, count } = useReportText();
+  const { t, count, rankedCount } = useReportText();
   const { notice } = useApp();
   const artist = chart === "artists";
   const params = { section: artist ? "artists" : "albums", detail: group.id };
@@ -297,7 +302,7 @@ function GroupRow({
         </Link>
         {group.artist && <span>{group.artist}</span>}
         <small>
-          {count(group.plays)} ·{" "}
+          {rankedCount(group)} ·{" "}
           {artist || group.tracks > group.totalTracks
             ? count(group.tracks, "Track")
             : `${t("reportPlayed")} ${group.tracks}/${group.totalTracks}`}
@@ -314,6 +319,8 @@ function GroupRow({
             void playBrowse(
               { ...params, sort: artist ? undefined : "number" },
               artist ? "track" : "album",
+              false,
+              "report",
             ).catch((err) => notice(t(err.message as TextKey) || err.message));
           }}
         >
@@ -325,8 +332,13 @@ function GroupRow({
 }
 
 function SongStats({ song, chart }: { song: Song; chart: Chart }) {
-  const { date, number, count, t } = useReportText();
-  const summary = `${count(song.plays)} · ${count(song.days, "Day")}`;
+  const { date, number, count, rankedCount, t } = useReportText();
+  const summary = `${rankedCount(song)} · ${count(song.days, "Day")}`;
+  const increase =
+    song.independentPlays !== undefined &&
+    song.previousIndependentPlays !== undefined
+      ? song.independentPlays - song.previousIndependentPlays
+      : song.plays - song.previousPlays;
   if (chart === "loops")
     return (
       <small>
@@ -338,7 +350,7 @@ function SongStats({ song, chart }: { song: Song; chart: Chart }) {
       {summary}
       {chart === "rediscovered" &&
         ` · ${t("reportGap").replace("{n}", number(song.gapDays))}`}
-      {chart === "rising" && ` · +${number(song.plays - song.previousPlays)}`}
+      {chart === "rising" && ` · +${number(increase)}`}
     </small>
   );
 }
@@ -357,6 +369,15 @@ function ChartList({
   const play = usePlayTrack();
   const { t } = useApp();
   const size = report[chart].length;
+  const hasIndependent =
+    report.stats.independentPlays !== undefined ||
+    report[chart][0]?.independentPlays !== undefined;
+  const hint =
+    hasIndependent && chart in rankings
+      ? "reportIndependentHint"
+      : hasIndependent && chart === "rising"
+        ? "reportIndependentRisingHint"
+        : hints[chart];
   const limit = expanded ? size : 5;
   const tracks =
     chart === "artists" || chart === "albums" || chart === "unfinished"
@@ -364,9 +385,7 @@ function ChartList({
       : report[chart].map((s) => s.track);
   return (
     <>
-      <p className="help">
-        {t(hints[chart]).replace("{n}", String(reportListLimit))}
-      </p>
+      <p className="help">{t(hint).replace("{n}", String(reportListLimit))}</p>
       {!size ? (
         <p className="home-empty">{t("reportNoMatches")}</p>
       ) : (

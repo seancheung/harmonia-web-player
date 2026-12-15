@@ -47,6 +47,8 @@ export function HomePage() {
     player.replace(
       selection,
       selection.findIndex((item) => item.id === track.id),
+      "track",
+      "home",
     );
   };
   const trackSection = (title: TextKey, tracks: Track[]) => (
@@ -205,6 +207,8 @@ export function HomePage() {
                               sort: "number",
                             },
                             "album",
+                            false,
+                            "home",
                           ).catch((e) =>
                             notice(t(e.message as TextKey) || e.message),
                           )
@@ -291,10 +295,15 @@ export function HomePage() {
                       <IconButton
                         label={`${t("play")} ${artist.name}`}
                         onClick={() =>
-                          void playBrowse({
-                            section: "artists",
-                            detail: artist.id,
-                          }).catch((e) =>
+                          void playBrowse(
+                            {
+                              section: "artists",
+                              detail: artist.id,
+                            },
+                            "track",
+                            false,
+                            "home",
+                          ).catch((e) =>
                             notice(t(e.message as TextKey) || e.message),
                           )
                         }

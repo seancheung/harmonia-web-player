@@ -205,6 +205,7 @@ export default function ReportPage() {
 
 const metrics = {
   plays: "reportPlays",
+  independentPlays: "reportIndependentPlays",
   tracks: "reportTracks",
   activeDays: "activeDays",
   artists: "artists",
@@ -217,13 +218,16 @@ function Totals({ report }: { report: Report }) {
     <section aria-label={t("report")}>
       <dl className="report-totals">
         {(Object.keys(metrics) as (keyof typeof metrics)[]).map((key) => {
-          const delta = report.stats[key] - report.previous[key];
+          const current = report.stats[key];
+          if (current === undefined) return null;
+          const previous = report.previous[key];
+          const delta = previous === undefined ? undefined : current - previous;
           return (
             <div key={key}>
               <dt>{t(metrics[key])}</dt>
               <dd>
-                {number(report.stats[key])}
-                {report.comparable && (
+                {number(current)}
+                {report.comparable && delta !== undefined && (
                   <small>
                     {delta === 0
                       ? t("reportNoChange")
@@ -251,7 +255,7 @@ type ActivityProps = {
 };
 
 function YearHighlights({ report, peak, open }: ActivityProps) {
-  const { t, date, count, timestamp } = useReportText();
+  const { t, date, count, rankedCount, timestamp } = useReportText();
   const first = report.first;
   const artist = report.artists[0];
   return (
@@ -262,7 +266,7 @@ function YearHighlights({ report, peak, open }: ActivityProps) {
           <button
             type="button"
             disabled={first.track.missing}
-            onClick={() => player.replace([first.track])}
+            onClick={() => player.replace([first.track], 0, "track", "report")}
           >
             <Cover track={first.track} />
             <span className="report-copy">
@@ -281,7 +285,7 @@ function YearHighlights({ report, peak, open }: ActivityProps) {
             <span className="report-copy">
               <span>{t("reportArtist")}</span>
               <strong>{artist.name}</strong>
-              <span>{count(artist.plays)}</span>
+              <small>{rankedCount(artist)}</small>
             </span>
           </Link>
         )}

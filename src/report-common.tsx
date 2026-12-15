@@ -5,8 +5,22 @@ export function useReportText() {
   const { t, prefs } = useApp();
   const locale = prefs.language === "zh" ? "zh-CN" : "en-US";
   const number = (n: number) => n.toLocaleString(locale);
-  const count = (n: number, unit: "Play" | "Day" | "Track" = "Play") =>
-    t(`report${unit}${n === 1 ? "One" : "Many"}`).replace("{n}", number(n));
+  const count = (
+    n: number,
+    unit: "Play" | "Day" | "Track" | "Listen" = "Play",
+  ) => t(`report${unit}${n === 1 ? "One" : "Many"}`).replace("{n}", number(n));
+  const rankedCount = ({
+    plays,
+    independentPlays,
+  }: {
+    plays: number;
+    independentPlays?: number;
+  }) =>
+    independentPlays === undefined
+      ? count(plays)
+      : t("reportRankedCount")
+          .replace("{listens}", count(independentPlays, "Listen"))
+          .replace("{plays}", count(plays));
   const date = (
     value: string,
     options: Intl.DateTimeFormatOptions = { dateStyle: "medium" },
@@ -25,7 +39,7 @@ export function useReportText() {
     Array.from({ length: 7 }, (_, i) =>
       date(`2024-01-0${i + 1}`, { weekday: "short" }),
     );
-  return { t, locale, number, count, date, timestamp, weekdays };
+  return { t, locale, number, count, rankedCount, date, timestamp, weekdays };
 }
 
 export function ReportError({

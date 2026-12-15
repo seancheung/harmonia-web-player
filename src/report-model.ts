@@ -11,6 +11,7 @@ export type Preset =
   | number;
 type Stats = {
   plays: number;
+  independentPlays?: number;
   tracks: number;
   activeDays: number;
   artists: number;
@@ -21,8 +22,10 @@ export type Count = { name: string; plays: number };
 export type Song = {
   track: Track;
   plays: number;
+  independentPlays?: number;
   days: number;
   previousPlays: number;
+  previousIndependentPlays?: number;
   gapDays: number;
   peakDate: string;
   peakPlays: number;
@@ -33,6 +36,7 @@ export type Group = {
   artist: string;
   artwork?: Artwork | null;
   plays: number;
+  independentPlays?: number;
   tracks: number;
   totalTracks: number;
 };

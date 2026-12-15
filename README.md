@@ -158,7 +158,9 @@ Open **Playback report** next to **Recently played**. The default covers the las
 
 Select a day to see individual plays, including repeats, newest first. Longer ranges show monthly totals. Select a month to browse its calendar. The report also shows listening streaks, time of day, weekdays, genres, release decades, first plays and all-time library coverage. Collaborations and multi-genre tracks count once per credited artist or genre.
 
-Track, artist and album rankings include up to 20 entries each. New discoveries are tracks first recorded this period and heard on at least two days. Other lists show tracks played on at least three days and still outside favorites, rediscoveries after at least 90 days, increases over the prior period and single-day repeats. Select a track in a ranking or unfinished album to start playback there. Use the heart to favorite a track or the track menu to play it next or add it to the queue.
+Track, artist and album rankings include up to 20 entries each. The server ranks them by independent listens. Consecutive automatic repeats in single-track mode form one listen, while each qualifying play still contributes to play counts and history. Manually selecting the same track starts another independent listen. The ranking shows both figures when available. The growth chart compares independent listens, while single-day repeats use actual plays. Older servers display play counts alone.
+
+New discoveries are tracks first recorded this period and heard on at least two days. Other lists show tracks played on at least three days and still outside favorites, rediscoveries after at least 90 days, increases over the prior period and single-day repeats. Select a track in a ranking or unfinished album to start playback there. Use the heart to favorite a track or the track menu to play it next or add it to the queue.
 
 The report uses recorded plays from all devices connected to the server. A play counts after 30 seconds of actual listening, or after playing a shorter track through without seeking. Clearing **Recently played** keeps reports, play counts and favorites. Deploy the matching server before the client. The report requires `GET /api/playback-report`.
 
@@ -174,7 +176,13 @@ Only current/next playback buffers are held; there is no offline cache or servic
 
 iPhone and iPad playback uses a reusable HTML audio element connected through the ReplayGain audio graph, including for smaller files. Pausing retains that element and its source for resuming. Where supported, the player requests an Audio Session of type `playback` and supplies Media Session metadata, artwork, position and transport handlers for system controls. This mobile path does not guarantee sample-accurate gapless transitions. Silent-switch behavior, lock-screen controls and background track advancement still require verification on the target iOS/Safari version.
 
-Listening time is accumulated from actual audio advancement, excluding pauses and seeks. A new track or repeat cycle starts a new idempotent session. Lyric timestamps follow seeking; sidecar and embedded lyrics are provided by the server.
+The browser reports cumulative audio advancement to the configured server on first progress, at the play threshold, after each additional minute, on pause and at the end. Each track start or repeat gets a new session ID. Pause and resume share a session, and neither pauses nor seek distance add listening time. Reports include start and end times, the playback trigger, end reason, repeat and shuffle settings, and the queue source category. Search text and playlist names are excluded. AirPlay reports its own playback on the server.
+
+Refreshing the same tab preserves the current session when the connection, track, queue index, track revision and position still match. The tab stores session progress and a random connection marker in session storage, with no credentials. Switching servers or credentials in any tab stops local playback and detaches the previous queue.
+
+The browser keeps the latest failed update for up to 50 sessions in memory. Network errors, timeouts and HTTP 408, 429 and 5xx responses trigger sequential retries with delays of 5, 15 and 60 seconds. Reconnecting or successfully reporting another play also resumes retries. A page closing sends a best-effort final update. Closing it while offline discards unsent reports.
+
+Lyric timestamps follow seeking. The server provides sidecar and embedded lyrics.
 
 Sleep deadlines use wall-clock time, so pausing does not extend them. Finish-current-track takes priority over repeat, and manually choosing another track cancels an end-of-track timer. Browser sleep timers require the page to remain running; independent AirPlay timers are owned by the server.
 

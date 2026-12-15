@@ -145,6 +145,7 @@ it("avoids fake comparisons and empty charts without plays", () => {
     <ReportBody report={empty} tz="UTC" annual />,
   );
   expect(html).toContain(en.reportEmpty);
+  expect(html).not.toContain(en.reportIndependentPlays);
   expect(html).toContain(en.reportPartial);
   expect(html).not.toContain(en.reportCompared);
   expect(html).not.toContain(en.reportHighlights);
@@ -229,6 +230,39 @@ it("shows sparse year highlights and track controls without a bulk action row", 
   expect(html).not.toContain(en.playAll);
   expect(html).not.toContain("Save as playlist");
   expect(html).not.toContain("NaN");
+});
+
+it("keeps total plays visible and shows independent listening ranks and growth", () => {
+  const song = {
+    track: { id: "a", title: "Looped", artist: "", albumId: "abc" } as Track,
+    plays: 14,
+    independentPlays: 3,
+    previousIndependentPlays: 1,
+    previousPlays: 30,
+    days: 2,
+    peakDate: empty.from,
+    peakPlays: 12,
+    gapDays: 0,
+  };
+  const html = renderToStaticMarkup(
+    <ReportBody
+      report={{
+        ...empty,
+        comparable: true,
+        stats: { ...zero, plays: 14, independentPlays: 3, tracks: 1 },
+        previous: { ...zero, plays: 30, independentPlays: 1 },
+        days: [{ date: empty.from, plays: 14 }],
+        songs: [song],
+        rising: [song],
+      }}
+      tz="UTC"
+      annual={false}
+    />,
+  );
+  expect(html).toContain("Top 20 by independent listens");
+  expect(html).toContain("Independent listens</dt><dd>3<small>+2</small>");
+  expect(html).toContain("3 independent listens · 14 plays · 2 days · +2");
+  expect(html).not.toContain("+-16");
 });
 
 it("has both translations for report content", () => {

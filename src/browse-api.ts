@@ -1,3 +1,4 @@
+import type { Origin } from "./listening";
 import {
   type Artwork,
   api,
@@ -33,6 +34,7 @@ export interface BrowseGroup {
   count: number;
   albumCount: number;
   playCount: number;
+  independentPlayCount?: number;
   addedAt: number;
   lastAddedAt?: number;
   modifiedAt: number;
@@ -67,10 +69,34 @@ export interface HomePageData {
 }
 export const browsePath = (query: BrowseQuery) =>
   `/browse?query=${encodeURIComponent(JSON.stringify(query))}`;
+
+export function browseOrigin(query: BrowseQuery, smart = false): Origin {
+  if (query.search?.trim()) return "search";
+  switch (query.section) {
+    case "albums":
+      return "album";
+    case "artists":
+      return "artist";
+    case "playlists":
+      return smart ? "smartPlaylist" : "playlist";
+    case "genres":
+      return "genre";
+    case "folders":
+      return "folder";
+    case "favorites":
+      return "favorites";
+    case "recent":
+      return "recent";
+    default:
+      return "library";
+  }
+}
+
 export async function playBrowse(
   query: BrowseQuery,
   mode: "album" | "track" = "track",
   shuffled = false,
+  origin: Origin = browseOrigin(query),
 ) {
   const signal = player.beginSelectionLookup();
   try {
@@ -97,7 +123,7 @@ export async function playBrowse(
           : 0;
       if (index < 0) return;
       if (shuffled && !player.state.shuffle) await player.shuffle();
-      if (!signal.aborted) await player.startRemote(ids, index, mode);
+      if (!signal.aborted) await player.startRemote(ids, index, mode, origin);
       return;
     }
     const items: Track[] = [];
@@ -128,7 +154,7 @@ export async function playBrowse(
         : 0;
     if (index < 0) return;
     if (shuffled && !player.state.shuffle) await player.shuffle();
-    if (!signal.aborted) player.replace(tracks, index, mode);
+    if (!signal.aborted) player.replace(tracks, index, mode, origin);
   } catch (error) {
     if (!signal.aborted) throw error;
   }

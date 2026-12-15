@@ -93,6 +93,12 @@ beforeEach(() => {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
   });
+  const tab = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => tab.get(key) ?? null,
+    setItem: (key: string, value: string) => tab.set(key, value),
+    removeItem: (key: string) => tab.delete(key),
+  });
   vi.stubGlobal("window", {
     location: new URL("http://192.168.3.50:5173/home"),
     addEventListener: vi.fn(),
@@ -709,7 +715,11 @@ describe("player behavior", () => {
     const p = new Player();
     p.replace([{ ...track("one"), trackGain: -6, trackPeak: 0.8 }]);
     await flush();
-    const requests = vi.mocked(fetch).mock.calls.length;
+    const streams = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => String(url).includes("/stream"));
+    const requests = streams().length;
     vi.mocked(fetch).mockRejectedValue(new Error("Network unavailable"));
     p.seek(0.8);
     p.seek(1.2);
@@ -718,7 +728,7 @@ describe("player behavior", () => {
     expect(p.state.position).toBeCloseTo(1.4);
     expect(p.state.playing).toBe(true);
     expect(p.state.error).toBe("");
-    expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
+    expect(streams()).toHaveLength(requests);
     p.pause();
   });
   it("keeps the requested position while a replacement source is loading", async () => {
@@ -1139,4 +1149,442 @@ it("restores local shuffle history after reloading in remote mode", async () => 
   expect(restored.state.playedIds).toEqual(["a", "c"]);
   restored.previous();
   expect(restored.state.index).toBe(0);
+});
+
+const reports = () =>
+  vi
+    .mocked(fetch)
+    .mock.calls.filter(([url]) => String(url).endsWith("/played"))
+    .map(([url, init]) => ({ url, ...JSON.parse(String(init?.body)) }));
+
+describe("listening reports", () => {
+  it("records the outgoing track before each manual switch, including a sub-tick skip", async () => {
+    const p = new Player();
+    p.replace([track("a"), track("b")], 0, "album", "home");
+    await flush();
+    await vi.advanceTimersByTimeAsync(80);
+    p.next();
+    await flush();
+    await vi.advanceTimersByTimeAsync(300);
+    p.previous();
+    await flush();
+    await vi.advanceTimersByTimeAsync(300);
+    p.select(1);
+    await flush();
+    await vi.advanceTimersByTimeAsync(300);
+    p.replace([track("c")], 0, "track", "search");
+    await flush();
+    await vi.advanceTimersByTimeAsync(300);
+    p.clear();
+    const ended = reports().filter((s) => s.endedAt);
+    expect(ended.map((s) => [s.url, s.origin, s.trigger, s.endReason])).toEqual(
+      [
+        ["/api/tracks/a/played", "home", "manual", "skipped"],
+        ["/api/tracks/b/played", "home", "next", "skipped"],
+        ["/api/tracks/a/played", "home", "previous", "selected"],
+        ["/api/tracks/b/played", "home", "manual", "selected"],
+        ["/api/tracks/c/played", "search", "manual", "stopped"],
+      ],
+    );
+    expect(ended[0].seconds).toBeCloseTo(0.08);
+    expect(
+      ended.every(
+        (s) => s.runId === s.session && !s.qualifiedAt && s.client === "web",
+      ),
+    ).toBe(true);
+    expect(new Set(ended.map((s) => s.runId)).size).toBe(5);
+    expect(window.dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it("preserves the run only for gapless automatic single-track repeats", async () => {
+    const p = new Player();
+    p.replace([track("a"), track("a")], 0, "album", "playlist");
+    await flush();
+    p.repeat();
+    p.repeat();
+    await vi.advanceTimersByTimeAsync(4200);
+    p.select(0);
+    await flush();
+    p.repeat();
+    await vi.advanceTimersByTimeAsync(4100);
+    const ended = reports().filter((s) => s.endedAt);
+    expect(ended.map((s) => s.trigger)).toEqual([
+      "manual",
+      "repeat",
+      "repeat",
+      "manual",
+      "auto",
+    ]);
+    expect(ended.map((s) => s.repeat)).toEqual([
+      "off",
+      "single",
+      "single",
+      "single",
+      "off",
+    ]);
+    expect(ended[0].runId).toBe(ended[0].session);
+    expect(ended[1].runId).toBe(ended[0].session);
+    expect(ended[2].runId).toBe(ended[0].session);
+    expect(ended[3].runId).toBe(ended[3].session);
+    expect(ended[4].runId).toBe(ended[4].session);
+    expect(new Set(ended.map((s) => s.session)).size).toBe(5);
+    expect(ended.filter((s) => s.completed)).toHaveLength(4);
+    expect(ended[0]).toMatchObject({
+      endReason: "completed",
+      seconds: 2,
+      qualifiedAt: ended[0].endedAt,
+    });
+    expect(window.dispatchEvent).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps one cumulative session across pause, resume and seek, excluding paused time and seek distance", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    await flush();
+    await vi.advanceTimersByTimeAsync(500);
+    p.pause();
+    const [first, pause] = reports();
+    expect(pause.session).toBe(first.session);
+    expect(pause.seconds).toBeCloseTo(0.5);
+    expect(pause).not.toHaveProperty("endedAt");
+    await vi.advanceTimersByTimeAsync(10000);
+    await p.play();
+    await vi.advanceTimersByTimeAsync(250);
+    p.seek(1.5);
+    await vi.advanceTimersByTimeAsync(600);
+    const all = reports();
+    expect(all).toHaveLength(3);
+    expect(all[2]).toMatchObject({
+      session: first.session,
+      startedAt: first.startedAt,
+      completed: true,
+      seeked: true,
+    });
+    expect(all[2].seconds).toBeCloseTo(1.25);
+    expect(all[2]).not.toHaveProperty("qualifiedAt");
+    expect(window.dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it("sends the threshold once, then low-frequency snapshots and final duration", async () => {
+    vi.stubGlobal(
+      "AudioContext",
+      class extends AudioClock {
+        decodeAudioData() {
+          return Promise.resolve({ duration: 125 });
+        }
+      },
+    );
+    const p = new Player();
+    const start = Date.now();
+    p.replace([{ ...track("long"), duration: 125 }], 0, "album", "report");
+    await flush();
+    await vi.advanceTimersByTimeAsync(126000);
+    const all = reports();
+    expect(all).toHaveLength(4);
+    expect(all[0]).toMatchObject({ startedAt: start, origin: "report" });
+    expect(all[0]).not.toHaveProperty("qualifiedAt");
+    expect(all[1].seconds).toBeCloseTo(30);
+    expect(all[2].seconds).toBeCloseTo(90);
+    expect(all[3]).toMatchObject({
+      completed: true,
+      seconds: 125,
+      endedAt: start + 125000,
+    });
+    for (const s of all.slice(1)) expect(s.qualifiedAt).toBe(start + 30000);
+    expect(window.dispatchEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not count cancelled loads or classify a timer stop as a skip", async () => {
+    const p = new Player();
+    p.replace([track("unused")]);
+    p.replace([track("played")]);
+    p.timer(1 / 60, false);
+    await flush();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(reports().every((s) => s.url === "/api/tracks/played/played")).toBe(
+      true,
+    );
+    expect(reports().at(-1)).toMatchObject({
+      endReason: "timer",
+      completed: false,
+    });
+  });
+
+  it("uses a single compatibility probe and sends only counted plays to old servers", async () => {
+    const p = new Player();
+    p.replace([track("a"), track("b")]);
+    await flush();
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'json: unknown field "client"' }), {
+        status: 400,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(4100);
+    const [probe, ...legacy] = reports();
+    expect(probe.client).toBe("web");
+    expect(legacy).toHaveLength(2);
+    for (const s of legacy) {
+      expect(s).toEqual({
+        url: expect.any(String),
+        session: expect.any(String),
+        seconds: 2,
+        completed: true,
+        seeked: false,
+      });
+    }
+    expect(window.dispatchEvent).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends the queue origin to AirPlay and retries only a rejected unknown field", async () => {
+    const p = new Player();
+    p.state.remote = true;
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: 'json: unknown field "origin"' }),
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(response({ ok: true }))
+      .mockResolvedValueOnce(response(speaker()));
+    await p.startRemote(["remote"], 0, "track", "smartPlaylist");
+    const writes = vi
+      .mocked(fetch)
+      .mock.calls.filter(([, init]) => init?.method === "POST")
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toEqual({ ...writes[1], origin: "smartPlaylist" });
+    expect(writes[1]).not.toHaveProperty("origin");
+    expect(reports()).toEqual([]);
+  });
+});
+
+describe("listening lifecycle", () => {
+  function listener(name: string) {
+    const item = vi
+      .mocked(window.addEventListener)
+      .mock.calls.find(([event]) => event === name);
+    if (typeof item?.[1] !== "function") throw new Error("Missing listener");
+    return item[1];
+  }
+
+  it.each([20, 40])(
+    "restores a %ss pass on reload without duplicate qualification or stored credentials",
+    async (seconds) => {
+      vi.stubGlobal(
+        "AudioContext",
+        class extends AudioClock {
+          decodeAudioData() {
+            return Promise.resolve({ duration: 120 });
+          }
+        },
+      );
+      save("preferences", {
+        ...defaults,
+        api: "https://first.invalid",
+        token: "private-value",
+      });
+      const p = new Player();
+      p.replace([{ ...track("a"), duration: 120 }], 0, "album", "artist");
+      const start = Date.now();
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+      listener("pagehide")({ persisted: false } as PageTransitionEvent);
+      const stored = sessionStorage.getItem("harmonia.listening") ?? "";
+      expect(stored).toContain(reports()[0].session);
+      expect(stored).not.toContain("first.invalid");
+      expect(stored).not.toContain("private-value");
+      save("preferences", { ...load("preferences", defaults), language: "en" });
+      const restored = new Player();
+      expect(restored.state.position).toBeCloseTo(seconds);
+      expect(restored.state.playing).toBe(false);
+      await restored.play();
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+      restored.pause();
+      await flush();
+      expect(new Set(reports().map((s) => s.session)).size).toBe(1);
+      expect(reports().at(-1)).toMatchObject({
+        seconds: seconds * 2,
+        qualifiedAt: start + 30000,
+        origin: "artist",
+        seeked: false,
+      });
+      expect(window.dispatchEvent).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["index", "position", "revision", "id", "scope"])(
+    "rejects saved listening history with an inconsistent %s",
+    async (field) => {
+      const p = new Player();
+      p.replace([track("a")]);
+      await vi.advanceTimersByTimeAsync(550);
+      p.pause();
+      const saved = JSON.parse(
+        String(sessionStorage.getItem("harmonia.listening")),
+      );
+      if (field === "id") saved.pass.track.id = "different";
+      else saved[field] = "different";
+      sessionStorage.setItem("harmonia.listening", JSON.stringify(saved));
+      const restored = new Player();
+      await restored.play();
+      await vi.advanceTimersByTimeAsync(400);
+      expect(reports().at(-1).session).not.toBe(reports()[0].session);
+      expect(reports().at(-1).seconds).toBeLessThan(0.5);
+    },
+  );
+
+  it.each(["token", "api"])(
+    "cancels a preloaded track after a different tab changes the %s",
+    async (field) => {
+      save("preferences", {
+        ...defaults,
+        token: "one",
+        api: "https://first.invalid",
+      });
+      const p = new Player();
+      p.replace([track("a"), track("b")], 0, "album", "home");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(starts).toHaveLength(2);
+      const oldValue = localStorage.getItem("harmonia.preferences");
+      const oldScope = load("preferences", defaults).playbackScope;
+      save("preferences", { ...load("preferences", defaults), [field]: "new" });
+      expect(load("preferences", defaults).playbackScope).not.toBe(oldScope);
+      vi.mocked(fetch).mockClear();
+      listener("storage")({
+        key: "harmonia.preferences",
+        oldValue,
+      } as StorageEvent);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(p.state.playing).toBe(false);
+      expect(p.state.queue).toEqual([]);
+      expect(new Player().state.queue).toEqual([]);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([408, 429, 502])(
+    "recovers a transient HTTP %s response without a browser online event",
+    async (status) => {
+      const p = new Player();
+      p.replace([track("a")]);
+      await vi.advanceTimersByTimeAsync(500);
+      vi.mocked(fetch).mockResolvedValueOnce(
+        new Response("Unavailable", { status }),
+      );
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(reports()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(reports()).toHaveLength(3);
+      expect(reports()[2]).toEqual(reports()[1]);
+      expect(window.dispatchEvent).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("bounds automatic retries and allows a later successful write to drain pending reports", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    await vi.advanceTimersByTimeAsync(400);
+    const online = vi.mocked(fetch).getMockImplementation();
+    vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+    await vi.advanceTimersByTimeAsync(180000);
+    expect(reports()).toHaveLength(5);
+    if (!online) throw new Error("Missing default fetch");
+    vi.mocked(fetch).mockImplementation(online);
+    p.replace([track("b")]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(reports()).toHaveLength(7);
+    expect(reports().at(-1)).toEqual(reports()[1]);
+  });
+
+  it("never retries validation failures as transient failures", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    await vi.advanceTimersByTimeAsync(500);
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "invalid" }), { status: 400 }),
+    );
+    await vi.advanceTimersByTimeAsync(10000);
+    listener("online")(new Event("online"));
+    await flush();
+    expect(reports()).toHaveLength(2);
+  });
+
+  it("treats next at the end of the queue as pause and preserves the same session", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    await vi.advanceTimersByTimeAsync(500);
+    p.next();
+    expect(p.state.playing).toBe(false);
+    expect(reports().at(-1)).not.toHaveProperty("endReason");
+    await p.play();
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(reports().at(-1)).toMatchObject({
+      seconds: 2,
+      session: reports()[0].session,
+      endReason: "completed",
+    });
+  });
+
+  it("resumes a timed-out pass with the same session instead of counting it twice", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    p.timer(1 / 60, false);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(reports().at(-1).endReason).toBe("timer");
+    await p.play();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(new Set(reports().map((s) => s.session)).size).toBe(1);
+    expect(reports().at(-1)).toMatchObject({
+      seconds: 2,
+      endReason: "completed",
+    });
+  });
+
+  it("replays only the latest cumulative update when the connection returns", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    await flush();
+    vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+    await vi.advanceTimersByTimeAsync(2200);
+    expect(reports()).toHaveLength(2);
+    vi.mocked(fetch).mockResolvedValue(response({ ok: true, counted: true }));
+    listener("online")(new Event("online"));
+    await flush();
+    expect(reports()).toHaveLength(3);
+    expect(reports().at(-1)).toEqual(reports()[1]);
+    expect(window.dispatchEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not forward pending reports to another account or server", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    await flush();
+    vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+    await vi.advanceTimersByTimeAsync(300);
+    p.changingServer();
+    await flush();
+    expect(reports().at(-1).endReason).toBe("stopped");
+    vi.mocked(fetch).mockClear();
+    save("preferences", { ...defaults, token: "new account" });
+    listener("online")(new Event("online"));
+    save("preferences", { ...defaults, api: "https://second.invalid" });
+    listener("online")(new Event("online"));
+    await flush();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends a final keepalive update on page exit but does not end a suspended page", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    await vi.advanceTimersByTimeAsync(450);
+    const hide = listener("pagehide");
+    hide({ persisted: true } as PageTransitionEvent);
+    expect(reports().at(-1)).not.toHaveProperty("endedAt");
+    hide({ persisted: false } as PageTransitionEvent);
+    expect(reports().at(-1)).toMatchObject({
+      endReason: "unknown",
+      session: reports()[0].session,
+    });
+    expect(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.keepalive).toBe(true);
+  });
 });
