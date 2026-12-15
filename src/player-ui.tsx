@@ -63,8 +63,9 @@ function NowPlayingMetadata({
       ? track.albumArtists
       : undefined;
   // Older queues may have only artist names. Persisted queues also omit raw tags.
+  const detailTrack = details && (details.id === track?.id ? track : details);
   const lookup =
-    details ?? (track?.artist && !credited?.length ? track : undefined);
+    detailTrack ?? (track?.artist && !credited?.length ? track : undefined);
   const id = lookup?.id;
   const revision = lookup?.revision;
   useEffect(() => {
@@ -84,7 +85,14 @@ function NowPlayingMetadata({
       })
       .catch(() => {}); // Keep the queue snapshot available offline.
     return () => controller.abort();
-  }, [id, revision, prefs.api, prefs.token]);
+  }, [
+    id,
+    revision,
+    prefs.api,
+    prefs.token,
+    detailTrack?.favorite,
+    detailTrack?.favoritedAt,
+  ]);
   const artists = credited?.length
     ? credited
     : resolved && resolved.id === track?.id
@@ -150,9 +158,9 @@ function NowPlayingMetadata({
       )}
       {children}
       <DialogPresence>
-        {details && (
+        {detailTrack && (
           <TrackDetails
-            track={resolved?.id === details.id ? resolved : details}
+            track={resolved?.id === detailTrack.id ? resolved : detailTrack}
             close={() => setDetails(undefined)}
           />
         )}
@@ -163,7 +171,7 @@ function NowPlayingMetadata({
 
 export function PlayerBar() {
   const s = useSyncExternalStore(player.subscribe, player.snapshot);
-  const { t, setFavorite, prefs, remotePlayAvailable } = useApp();
+  const { t, toggleFavorite, prefs, remotePlayAvailable } = useApp();
   const [selectedPanel, setPanel] = useState<
     "queue" | "lyrics" | "output" | "sleep" | null
   >(null);
@@ -205,9 +213,7 @@ export function PlayerBar() {
       label={t("favorite")}
       active={track?.favorite}
       disabled={!track}
-      onClick={() =>
-        track && void setFavorite(track.id, !track.favorite, track.favorite)
-      }
+      onClick={() => track && void toggleFavorite(track)}
     >
       <Heart size={18} fill={track?.favorite ? "currentColor" : "none"} />
     </FavoriteButton>

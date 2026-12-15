@@ -14,7 +14,7 @@ const deferred = <T>() => {
 const track = (favorite: boolean) => ({ id: "track", favorite }) as Track;
 describe("optimistic favorites", () => {
   it("updates before the server replies and protects in-flight reloads", async () => {
-    const pending = deferred<{ favorite: boolean }>();
+    const pending = deferred<{ favorite: boolean; favoritedAt: number }>();
     const apply = vi.fn();
     const updates = new FavoriteUpdates(() => pending.promise, apply);
     const before = updates.version;
@@ -23,9 +23,13 @@ describe("optimistic favorites", () => {
     expect(updates.merge([track(false)], updates.version)[0].favorite).toBe(
       true,
     );
-    pending.resolve({ favorite: true });
+    pending.resolve({ favorite: true, favoritedAt: 1000 });
     await task;
-    expect(updates.merge([track(false)], before)[0].favorite).toBe(true);
+    expect(apply).toHaveBeenLastCalledWith("track", true, 1000);
+    expect(updates.merge([track(false)], before)[0]).toMatchObject({
+      favorite: true,
+      favoritedAt: 1000,
+    });
     // A fresh fetch after completion can reflect a change from another client.
     expect(updates.merge([track(false)], updates.version)[0].favorite).toBe(
       false,
@@ -40,11 +44,24 @@ describe("optimistic favorites", () => {
     await expect(task).rejects.toThrow("offline");
     expect(apply.mock.calls).toEqual([
       ["track", true],
-      ["track", false],
+      ["track", false, undefined],
     ]);
   });
+  it("restores the old timestamp when removing a favorite fails", async () => {
+    const apply = vi.fn();
+    const updates = new FavoriteUpdates(async () => {
+      throw new Error("offline");
+    }, apply);
+    const item = { ...track(true), favoritedAt: 4321 };
+    const task = updates.set("track", false, true, item.favoritedAt);
+    expect(
+      updates.merge([item], updates.version)[0].favoritedAt,
+    ).toBeUndefined();
+    await expect(task).rejects.toThrow("offline");
+    expect(apply).toHaveBeenLastCalledWith("track", true, 4321);
+  });
   it("serializes rapid toggles and rolls back to the last confirmed value", async () => {
-    const first = deferred<{ favorite: boolean }>();
+    const first = deferred<{ favorite: boolean; favoritedAt: number }>();
     const second = deferred<{ favorite: boolean }>();
     const send = vi
       .fn()
@@ -56,7 +73,7 @@ describe("optimistic favorites", () => {
     const two = updates.set("track", false, true);
     await Promise.resolve();
     expect(send).toHaveBeenCalledTimes(1);
-    first.resolve({ favorite: true });
+    first.resolve({ favorite: true, favoritedAt: 1234 });
     await one;
     await Promise.resolve();
     expect(send).toHaveBeenCalledTimes(2);
@@ -66,7 +83,7 @@ describe("optimistic favorites", () => {
     ]);
     second.reject(new Error("failed"));
     await expect(two).rejects.toThrow("failed");
-    expect(apply).toHaveBeenLastCalledWith("track", true);
+    expect(apply).toHaveBeenLastCalledWith("track", true, 1234);
   });
   it("does not let an older failed request undo a newer choice", async () => {
     const first = deferred<{ favorite: boolean }>();

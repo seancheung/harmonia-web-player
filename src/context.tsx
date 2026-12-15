@@ -42,11 +42,7 @@ interface Context {
   ) => Promise<boolean>;
   isNotInterested: (track: Track) => boolean;
   setNotInterested: (track: Track) => Promise<void>;
-  setFavorite: (
-    id: string,
-    favorite: boolean,
-    initial?: boolean,
-  ) => Promise<void>;
+  toggleFavorite: (track: Track) => Promise<void>;
   savePlaylist: (playlist: Partial<Playlist>, id?: string) => Promise<boolean>;
 }
 const Ctx = createContext<Context | null>(null);
@@ -77,8 +73,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   if (!favoriteUpdates.current) {
     favoriteUpdates.current = new FavoriteUpdates(
       (id, favorite) => api(`/tracks/${id}/favorite`, "PUT", { favorite }),
-      (id, favorite) => {
-        player.setFavorite(id, favorite);
+      (id, favorite, favoritedAt) => {
+        player.setFavorite(id, favorite, favoritedAt);
       },
     );
   }
@@ -223,18 +219,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setToast(t(message as TextKey) || message);
     }
   }
-  async function setFavorite(
-    id: string,
-    favorite: boolean,
-    previous?: boolean,
-  ) {
-    const initial =
-      previous ??
-      player.snapshot().queue.find((track) => track.id === id)?.favorite ??
-      false;
+  async function toggleFavorite(track: Track) {
     try {
       pendingFavorites.current++;
-      await favorites.set(id, favorite, initial);
+      await favorites.set(
+        track.id,
+        !track.favorite,
+        track.favorite,
+        track.favoritedAt,
+      );
     } catch (e) {
       const message = errorMessage(e);
       setToast(t(message as TextKey) || message);
@@ -375,7 +368,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         error,
         busy,
         run,
-        setFavorite,
+        toggleFavorite,
         isNotInterested,
         setNotInterested,
         savePlaylist,

@@ -1,8 +1,10 @@
 import type { Track } from "./model";
 
+type Favorite = Pick<Track, "favorite" | "favoritedAt">;
+
 type Change = {
-  confirmed: boolean;
-  value: boolean;
+  confirmed: Favorite;
+  value: Favorite;
   version: number;
   pending: number;
   tail: Promise<void>;
@@ -13,18 +15,25 @@ export class FavoriteUpdates {
   version = 0;
   private changes = new Map<string, Change>();
   constructor(
-    private send: (
+    private send: (id: string, favorite: boolean) => Promise<Favorite>,
+    private apply: (
       id: string,
       favorite: boolean,
-    ) => Promise<{ favorite: boolean }>,
-    private apply: (id: string, favorite: boolean) => void,
+      favoritedAt?: number,
+    ) => void,
   ) {}
-  set(id: string, value: boolean, initial: boolean): Promise<void> {
+  set(
+    id: string,
+    value: boolean,
+    initial: boolean,
+    initialAt?: number,
+  ): Promise<void> {
     let change = this.changes.get(id);
     if (!change) {
+      const previous = { favorite: initial, favoritedAt: initialAt };
       change = {
-        confirmed: initial,
-        value: initial,
+        confirmed: previous,
+        value: previous,
         version: 0,
         pending: 0,
         tail: Promise.resolve(),
@@ -34,23 +43,24 @@ export class FavoriteUpdates {
     const current = change;
     const version = ++this.version;
     current.version = version;
-    current.value = value;
+    current.value = { favorite: value };
     current.pending++;
     this.apply(id, value);
     const request = current.tail.then(async () => {
       try {
         const result = await this.send(id, value);
-        current.confirmed = result.favorite;
+        current.confirmed = result;
         if (current.version === version) {
-          current.value = result.favorite;
+          current.value = result;
           current.version = ++this.version;
-          if (current.value !== value) this.apply(id, current.value);
+          if (result.favorite !== value || result.favoritedAt !== undefined)
+            this.apply(id, result.favorite, result.favoritedAt);
         }
       } catch (error) {
         if (current.version === version) {
           current.value = current.confirmed;
           current.version = ++this.version;
-          this.apply(id, current.value);
+          this.apply(id, current.value.favorite, current.value.favoritedAt);
           throw error;
         }
       } finally {
@@ -64,10 +74,12 @@ export class FavoriteUpdates {
     return tracks.map((track) => {
       const change = this.changes.get(track.id);
       if (!change) return track;
-      if (change.pending > 0 || change.version > since)
-        return { ...track, favorite: change.value };
-      change.confirmed = track.favorite;
-      change.value = track.favorite;
+      if (change.pending > 0 || change.version > since) {
+        const { favorite, favoritedAt } = change.value;
+        return { ...track, favorite, favoritedAt };
+      }
+      const { favorite, favoritedAt } = track;
+      change.confirmed = change.value = { favorite, favoritedAt };
       return track;
     });
   }

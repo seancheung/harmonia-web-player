@@ -51,6 +51,7 @@ import {
   type BrowsePage as BrowseResponse,
   browseOrigin,
   browsePath,
+  defaultBrowseSort,
   playBrowse,
 } from "./browse-api";
 import {
@@ -376,6 +377,7 @@ function PlaylistDialog({
 }
 const trackSort = [
   "addedAt",
+  "favoritedAt",
   "title",
   "artist",
   "album",
@@ -500,7 +502,7 @@ function Browse({
     reloadPlaylists,
     run,
     notice,
-    setFavorite,
+    toggleFavorite,
     isNotInterested,
     setNotInterested,
   } = useApp();
@@ -531,19 +533,7 @@ function Browse({
   const [baseView, setView] = useState<ViewPrefs>(() => ({
     ...load<ViewPrefs>(viewPreferenceKey, {
       grid: ["albums", "artists"].includes(section),
-      sort: albumDetail
-        ? "number"
-        : section === "albums"
-          ? "lastAddedAt"
-          : section === "folders"
-            ? "filename"
-            : section === "artists" || (section === "genres" && !detail)
-              ? "title"
-              : "addedAt",
-      desc:
-        (section === "albums" && !detail) ||
-        (!["albums", "artists", "folders"].includes(section) &&
-          !(section === "genres" && !detail)),
+      ...defaultBrowseSort(section, detail),
       size: 50,
     }),
     ...(preset
@@ -776,9 +766,6 @@ function Browse({
           },
         }
       : { to: "/$section" as const, params: { section: sec } };
-  async function favorite(track: Track) {
-    await setFavorite(track.id, !track.favorite, track.favorite);
-  }
   const menu = (track: Track) => (
     <Menu>
       {(close) => (
@@ -817,7 +804,7 @@ function Browse({
             type="button"
             disabled={track.missing}
             onClick={() => {
-              void favorite(track);
+              void toggleFavorite(track);
               close();
             }}
           >
@@ -1659,7 +1646,7 @@ function Browse({
                       label={t("favorite")}
                       active={track.favorite}
                       disabled={track.missing}
-                      onClick={() => void favorite(track)}
+                      onClick={() => void toggleFavorite(track)}
                     >
                       <Heart
                         size={17}
@@ -1768,7 +1755,10 @@ function Browse({
       </DialogPresence>
       <DialogPresence>
         {details && (
-          <TrackDetails track={details} close={() => setDetails(undefined)} />
+          <TrackDetails
+            track={tracks.find((track) => track.id === details.id) ?? details}
+            close={() => setDetails(undefined)}
+          />
         )}
       </DialogPresence>
       <DialogPresence>

@@ -70,6 +70,18 @@ export interface HomePageData {
 export const browsePath = (query: BrowseQuery) =>
   `/browse?query=${encodeURIComponent(JSON.stringify(query))}`;
 
+export function defaultBrowseSort(section: string, detail?: string) {
+  if (section === "favorites") return { sort: "favoritedAt", desc: true };
+  if (section === "albums")
+    return detail
+      ? { sort: "number", desc: false }
+      : { sort: "lastAddedAt", desc: true };
+  if (section === "folders") return { sort: "filename", desc: false };
+  if (section === "artists" || (section === "genres" && !detail))
+    return { sort: "title", desc: false };
+  return { sort: "addedAt", desc: true };
+}
+
 export function browseOrigin(query: BrowseQuery, smart = false): Origin {
   if (query.search?.trim()) return "search";
   switch (query.section) {

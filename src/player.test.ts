@@ -134,7 +134,7 @@ describe("player behavior", () => {
       playing: true,
       remote: true,
     };
-    p.setFavorite("one", true);
+    p.setFavorite("one", true, 1234);
     expect(p.state.queue.map((item) => item.favorite)).toEqual([
       true,
       other.favorite,
@@ -148,7 +148,15 @@ describe("player behavior", () => {
       remote: true,
     });
     expect(fetch).not.toHaveBeenCalled();
-    expect(load<Track[]>("playback.remote.queue", [])[2].favorite).toBe(true);
+    expect(load<Track[]>("playback.remote.queue", [])[2]).toMatchObject({
+      favorite: true,
+      favoritedAt: 1234,
+    });
+    p.setFavorite("one", false);
+    expect(p.state.queue[0].favoritedAt).toBeUndefined();
+    expect(
+      load<Track[]>("playback.remote.queue", [])[2].favoritedAt,
+    ).toBeUndefined();
   });
   it.each(["next", "previous"] as const)(
     "ignores delayed old status during remote %s",

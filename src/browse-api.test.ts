@@ -10,12 +10,37 @@ vi.mock("./player", () => ({
   },
 }));
 
-import { browseOrigin, playBrowse } from "./browse-api";
+import {
+  browseOrigin,
+  browsePath,
+  defaultBrowseSort,
+  playBrowse,
+} from "./browse-api";
 import { player } from "./player";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+it("defaults Favorites to newest first for both browsing and playback", async () => {
+  const query = { section: "favorites", ...defaultBrowseSort("favorites") };
+  const path = new URL(browsePath(query), "http://localhost");
+  expect(JSON.parse(path.searchParams.get("query") ?? "{}")).toEqual({
+    section: "favorites",
+    sort: "favoritedAt",
+    desc: true,
+  });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ids: ["a"] })))
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ items: [{ id: "a" }] })),
+    );
+  vi.stubGlobal("fetch", fetch);
+  await playBrowse(query);
+  const queue = new URL(fetch.mock.calls[0][0], "http://localhost");
+  expect(JSON.parse(queue.searchParams.get("query") ?? "{}")).toEqual(query);
+  expect(defaultBrowseSort("tracks")).toEqual({ sort: "addedAt", desc: true });
 });
 it("labels search and smart playlist playback without copying the query", () => {
   const query = { section: "playlists", detail: "private" };

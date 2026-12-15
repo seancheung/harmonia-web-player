@@ -413,10 +413,11 @@ export class Player {
     if (this.state.queue[this.state.index]?.missing)
       this.emit({ error: "missing" });
   }
-  setFavorite(id: string, favorite: boolean) {
+  setFavorite(id: string, favorite: boolean, favoritedAt?: number) {
+    if (!this.state.queue.some((track) => track.id === id)) return;
     this.emit({
       queue: this.state.queue.map((track) =>
-        track.id === id ? { ...track, favorite } : track,
+        track.id === id ? { ...track, favorite, favoritedAt } : track,
       ),
     });
     this.persist();

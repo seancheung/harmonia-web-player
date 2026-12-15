@@ -41,6 +41,7 @@ export interface Track {
   size: number;
   revision: string;
   favorite: boolean;
+  favoritedAt?: number;
   notInterested?: boolean;
   playCount: number;
   independentPlayCount?: number;

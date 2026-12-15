@@ -142,6 +142,7 @@ For Remote Play on Linux, use the [server's host-network Compose example](https:
 - Albums, artists, genres, tracks, favorites, recent plays and source-relative folder navigation.
 - Listening reports with period comparisons, calendar history, rankings, discovery lists and year highlights.
 - Grid/list preferences, stable sorting, per-view 25/50/100 pagination, and full-result playback snapshots.
+- The Favorites view shows the newest favorites first by default and keeps your saved sort order. Tracks and smart playlists support **Date favorited** in either direction, with tracks outside Favorites always last. Track details show the date, and the column picker lets you display it in the track list.
 - Recursive all/any filter groups, full-text metadata comparisons and exact source/folder conditions.
 - Ordinary and smart playlists, atomic batch additions, missing entries, cleanup and cross-page position moves.
 - A persistent player with queue editing, random/repeat modes, progress, volume, lyrics and sleep timers.

@@ -11,6 +11,7 @@ import {
   splitMembers,
   type Track,
 } from "./model";
+import { trackColumnValue } from "./track-columns";
 
 it("splits configured literal separators while preserving semicolons", () => {
   expect(splitMembers("Rock/Pop; Jazz", "/")).toEqual(["Rock", "Pop", "Jazz"]);
@@ -94,6 +95,27 @@ describe("library rules", () => {
       "z",
       "unknown",
     ]);
+  });
+  it("keeps tracks outside Favorites at the end when sorting by date favorited", () => {
+    const tracks = [
+      makeTrack({ id: "plain" }),
+      makeTrack({ id: "new", favorite: true, favoritedAt: 2000 }),
+      makeTrack({ id: "old", favorite: true, favoritedAt: 1000 }),
+    ];
+    expect(sortTracks(tracks, "favoritedAt", true).map((t) => t.id)).toEqual([
+      "new",
+      "old",
+      "plain",
+    ]);
+    expect(sortTracks(tracks, "favoritedAt", false).map((t) => t.id)).toEqual([
+      "old",
+      "new",
+      "plain",
+    ]);
+    expect(trackColumnValue(tracks[0], "favoritedAt", "en")).toBe("—");
+    expect(trackColumnValue(tracks[1], "favoritedAt", "en")).toBe(
+      new Date(2000).toLocaleString("en-US"),
+    );
   });
 });
 describe("playback metadata", () => {

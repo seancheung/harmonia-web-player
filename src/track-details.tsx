@@ -3,6 +3,14 @@ import { Cover, Modal } from "./components";
 import { useApp } from "./context";
 import type { TextKey } from "./i18n";
 import { duration, formatBytes, formatMembers, type Track } from "./model";
+import { trackColumnValue } from "./track-columns";
+
+const historyColumns = [
+  "playCount",
+  "lastPlayed",
+  "favoritedAt",
+  "addedAt",
+] as const;
 
 export function TrackDetails({
   track,
@@ -18,12 +26,6 @@ export function TrackDetails({
   const filePath = [sourceName, track.path.replace(/\\/g, "/")]
     .filter(Boolean)
     .join("/");
-  const date = (value?: number) =>
-    value
-      ? new Date(value).toLocaleString(
-          prefs.language === "zh" ? "zh-CN" : "en-US",
-        )
-      : "—";
   const rows = (items: [TextKey, ReactNode][]) => (
     <dl className="details-list">
       {items.map(([key, value]) => (
@@ -81,11 +83,12 @@ export function TrackDetails({
       </section>
       <section className="track-detail-section">
         <h4>{t("listeningHistory")}</h4>
-        {rows([
-          ["playCount", String(track.playCount)],
-          ["lastPlayed", date(track.lastPlayed)],
-          ["addedAt", date(track.addedAt)],
-        ])}
+        {rows(
+          historyColumns.map((column) => [
+            column,
+            trackColumnValue(track, column, prefs.language),
+          ]),
+        )}
       </section>
       {tags.size > 0 && (
         <details className="track-detail-section raw-tags">

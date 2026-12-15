@@ -48,7 +48,7 @@ function TrackRow({
   children?: ReactNode;
   rank?: number;
 }) {
-  const { t, setFavorite, lib } = useApp();
+  const { t, toggleFavorite, lib } = useApp();
   const [details, setDetails] = useState(false);
   const title = track.title || track.filename;
   return (
@@ -84,9 +84,7 @@ function TrackRow({
         label={t(track.favorite ? "reportUnfavorite" : "reportFavorite")}
         active={track.favorite}
         disabled={track.missing}
-        onClick={() =>
-          void setFavorite(track.id, !track.favorite, track.favorite)
-        }
+        onClick={() => void toggleFavorite(track)}
       >
         <Heart size={17} fill={track.favorite ? "currentColor" : "none"} />
       </FavoriteButton>

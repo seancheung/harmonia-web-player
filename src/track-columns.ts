@@ -9,6 +9,7 @@ export const trackColumns = [
   { id: "sampleRate", label: "audioSampleRate" },
   { id: "playCount", label: "playCount" },
   { id: "addedAt", label: "addedAt" },
+  { id: "favoritedAt", label: "favoritedAt" },
   { id: "lastPlayed", label: "lastPlayed" },
   { id: "size", label: "fileSize" },
 ] as const satisfies readonly { id: keyof Track; label: TextKey }[];
@@ -24,6 +25,7 @@ export function trackColumnValue(
     case "genre":
       return formatMembers(track[column], separators) || "—";
     case "addedAt":
+    case "favoritedAt":
     case "lastPlayed":
       return track[column]
         ? new Date(track[column]).toLocaleString(
