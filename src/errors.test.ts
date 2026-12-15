@@ -12,12 +12,35 @@ it("summarizes timeouts and redacts stream credentials in diagnostics", () => {
       ),
     ).toBe("requestTimeout");
     expect(JSON.stringify(log.mock.calls)).not.toContain("secret");
+    expect(errorMessage("x".repeat(2000))).toBe("errorDetails");
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("localizes Remote Play errors and preserves protocol details", () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
     expect(
       errorMessage(
-        "AirPlay queue outcome unknown; OwnTone may still be adding tracks: timeout",
+        "Remote Play is disabled. Set HARMONIA_ENABLE_REMOTE_PLAY=true to enable it.",
       ),
-    ).toBe("airplayQueueUnknown");
-    expect(errorMessage("x".repeat(2000))).toBe("errorDetails");
+    ).toBe("remotePlayUnavailable");
+    expect(errorMessage("select one Remote Play output first")).toBe(
+      "remotePlaySelectDevice",
+    );
+    expect(
+      errorMessage(
+        "selected Remote Play output is unavailable. Refresh devices",
+      ),
+    ).toBe("remotePlayDeviceUnavailable");
+    expect(
+      errorMessage(
+        "Remote Play output requires pairing. Start pairing and enter its PIN",
+      ),
+    ).toBe("remotePlayPairDevice");
+    const protocolError = "AirPlay 1 PIN pairing is not supported";
+    expect(errorMessage(protocolError)).toBe(protocolError);
   } finally {
     log.mockRestore();
   }

@@ -74,7 +74,6 @@ function connection() {
 export class Listening {
   private current?: Session;
   private suspended?: Session;
-  private legacyServer?: string;
   private pending = new Map<string, () => Promise<boolean>>();
   private retryTimer?: ReturnType<typeof setTimeout>;
   private retries = 0;
@@ -245,9 +244,11 @@ export class Listening {
     s.lastSent = seconds;
     const now = Date.now();
     if (justQualified) s.qualifiedAt = now;
-    const legacy = { session, seconds, completed, seeked };
     const body = {
-      ...legacy,
+      session,
+      seconds,
+      completed,
+      seeked,
       client: "web",
       runId: s.runId,
       trigger: s.trigger,
@@ -264,23 +265,18 @@ export class Listening {
     const send = async () => {
       if (s.server !== connection() || s.revision !== revision) return true;
       try {
-        const result = await this.post(
+        const { counted } = await api<{ ok: boolean; counted: boolean }>(
           `/tracks/${track.id}/played`,
+          "POST",
           body,
-          qualified && !s.counted ? legacy : undefined,
           AbortSignal.timeout?.(15000),
+          true,
         );
-        if (
-          qualified &&
-          !s.counted &&
-          (result?.counted ?? result?.ok) &&
-          s.server === connection()
-        ) {
+        if (qualified && !s.counted && counted && s.server === connection()) {
           s.counted = true;
           window.dispatchEvent(new Event("harmonia:library"));
         }
-        if (result && !this.retrying && s.server === connection())
-          void this.retry();
+        if (!this.retrying && s.server === connection()) void this.retry();
         return true;
       } catch (error) {
         // Keep only the newest cumulative snapshot while offline.
@@ -336,40 +332,5 @@ export class Listening {
       if (!this.pending.size) this.retries = 0;
       this.scheduleRetry();
     }
-  }
-
-  // Older servers reject unknown JSON fields before applying a command.
-  // Probe once per server and only send qualified plays to those versions.
-  async post(
-    path: string,
-    body: object,
-    legacy?: object,
-    signal?: AbortSignal,
-  ) {
-    const server = connection();
-    const send = (payload: object) =>
-      api<{ ok: boolean; counted?: boolean }>(
-        path,
-        "POST",
-        payload,
-        signal,
-        path !== "/remote",
-      );
-    if (this.legacyServer !== server) {
-      try {
-        return await send(body);
-      } catch (error) {
-        if (
-          !(
-            error instanceof ApiError &&
-            error.status === 400 &&
-            error.message.startsWith("json: unknown field ")
-          )
-        )
-          throw error;
-        this.legacyServer = server;
-      }
-    }
-    if (legacy && server === connection()) return send(legacy);
   }
 }

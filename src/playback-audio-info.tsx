@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { mediaURL, type Track } from "./model";
-import type { Playback } from "./player";
+import { audioInfoURL, type RemoteAudioParameters, type Track } from "./model";
 
 interface AudioInfo {
   trackId: string;
@@ -34,26 +33,11 @@ export function PlaybackAudioInfo({
 }: {
   track: Track;
   remote: boolean;
-  parameters?: Playback["audioParameters"];
+  parameters?: RemoteAudioParameters;
 }) {
   const [result, setResult] = useState<{ url: string; label: string }>();
   const { id, revision } = track;
-  const url =
-    track.missing || (remote && !parameters)
-      ? ""
-      : mediaURL(
-          track,
-          "audio-info",
-          remote && parameters
-            ? {
-                output: "airplay",
-                ruleSet: parameters.ruleSet,
-                gain: parameters.gain,
-                preamp: String(parameters.preamp),
-                protect: String(parameters.protect),
-              }
-            : {},
-        );
+  const url = audioInfoURL(track, remote, parameters);
   useEffect(() => {
     if (!url) return;
     const controller = new AbortController();

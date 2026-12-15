@@ -12,6 +12,7 @@ import {
   mediaURL,
   type Preferences,
   playbackScope,
+  type RemoteAudioParameters,
   replayGain,
   save,
   type Track,
@@ -39,12 +40,7 @@ export interface Playback {
   error: string;
   mediaDiagnostics?: string;
   remote: boolean;
-  audioParameters?: {
-    ruleSet: string;
-    gain: string;
-    preamp: number;
-    protect: boolean;
-  };
+  audioParameters?: RemoteAudioParameters;
   deadline: number;
   finish: boolean;
   waiting: boolean;
@@ -1141,11 +1137,7 @@ export class Player {
       if (this.lastQueuedCommand === queued) this.lastQueuedCommand = null;
       this.submittedStart = body.action === "start" ? body : null;
       try {
-        const signal = AbortSignal.timeout(300000);
-        if (body.action === "start") {
-          const { origin: _origin, ...legacy } = body;
-          await this.listening.post("/remote", body, legacy, signal);
-        } else await api("/remote", "POST", body, signal);
+        await api("/remote", "POST", body, AbortSignal.timeout(300000));
       } catch (error) {
         if (generation === this.outputGeneration) {
           this.remoteVersion = "";
@@ -1214,7 +1206,7 @@ export class Player {
         status = await this.fetchRemote();
         if (generation !== this.outputGeneration) return;
       }
-      if (!status.configured) throw new Error("airplayUnavailable");
+      if (!status.configured) throw new Error("remotePlayUnavailable");
       if (!this.state.remote) {
         this.pause();
         this.localState = this.state;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { validateRule } from "./components";
 import {
+  audioInfoURL,
   defaults,
   lyricsLines,
   matches,
@@ -96,6 +97,28 @@ describe("library rules", () => {
   });
 });
 describe("playback metadata", () => {
+  it("uses the remote output and server audio parameters for Remote Play audio info", () => {
+    const track = makeTrack({ revision: "r1" });
+    const parameters = {
+      output: "remote" as const,
+      ruleSet: "stereo",
+      gain: "track",
+      preamp: 2,
+      protect: true,
+    };
+    const current = audioInfoURL(track, true, parameters);
+    const query = new URL(current, "http://server").searchParams;
+    expect(query.get("output")).toBe("remote");
+    expect(query.get("ruleSet")).toBe("stereo");
+    expect(query.get("gain")).toBe("track");
+    expect(query.get("preamp")).toBe("2");
+    expect(query.get("protect")).toBe("true");
+    expect(audioInfoURL(track, true)).toBe("");
+    expect(audioInfoURL(track, false, parameters)).toBe(
+      mediaURL(track, "audio-info"),
+    );
+  });
+
   it("resolves automatic gain from playback context and preserves explicit modes", () => {
     const track = makeTrack({
       trackGain: -3,

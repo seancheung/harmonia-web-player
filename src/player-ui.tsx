@@ -5,7 +5,6 @@ import {
 } from "@floating-ui/react";
 import { Link } from "@tanstack/react-router";
 import {
-  Airplay,
   Clock3,
   Heart,
   ListMusic,
@@ -20,6 +19,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Speaker,
   Type,
   X,
 } from "lucide-react";
@@ -35,6 +35,7 @@ import {
 import { Cover, FavoriteButton, IconButton, Modal } from "./components";
 import { useApp } from "./context";
 import { DialogPresence } from "./dialog-presence";
+import { errorMessage } from "./errors";
 import type { TextKey } from "./i18n";
 import { api, duration, formatMembers, lyricsLines, type Track } from "./model";
 import { PlaybackAudioInfo } from "./playback-audio-info";
@@ -162,7 +163,7 @@ function NowPlayingMetadata({
 
 export function PlayerBar() {
   const s = useSyncExternalStore(player.subscribe, player.snapshot);
-  const { t, setFavorite, prefs, airplayAvailable } = useApp();
+  const { t, setFavorite, prefs, remotePlayAvailable } = useApp();
   const [selectedPanel, setPanel] = useState<
     "queue" | "lyrics" | "output" | "sleep" | null
   >(null);
@@ -177,7 +178,6 @@ export function PlayerBar() {
       requires_auth?: boolean;
       unsupported_reason?: string;
       type?: string;
-      needs_auth_key?: boolean;
     }[]
   >([]);
   const [deviceError, setDeviceError] = useState("");
@@ -314,7 +314,7 @@ export function PlayerBar() {
         if (!r.error) {
           setDevices(r.outputs || []);
         }
-        setDeviceError(r.error || "");
+        setDeviceError(r.error ? errorMessage(r.error) : "");
         if (!r.error && !selectionEdited.current)
           setSelected(
             player.snapshot().remote
@@ -327,7 +327,7 @@ export function PlayerBar() {
         if (isNetworkFailure(e) || controller.signal.aborted) offline();
         else {
           setLocalOnly(false);
-          setDeviceError(e.message);
+          setDeviceError(errorMessage(e));
         }
       })
       .finally(() => {
@@ -356,7 +356,7 @@ export function PlayerBar() {
         setDevices([]);
         setPairID("");
       } else {
-        setDeviceError(error instanceof Error ? error.message : String(error));
+        setDeviceError(errorMessage(error));
       }
     }
   }
@@ -488,9 +488,9 @@ export function PlayerBar() {
           >
             <Type size={18} />
           </IconButton>
-          {(airplayAvailable !== false || s.remote) && (
+          {(remotePlayAvailable || s.remote) && (
             <IconButton
-              label={`${t("output")}: ${t(s.remote ? "remotePlayback" : "local")}`}
+              label={`${t("output")}: ${t(s.remote ? "remotePlay" : "local")}`}
               active={s.remote}
               onClick={() => {
                 selectionEdited.current = false;
@@ -500,7 +500,7 @@ export function PlayerBar() {
                 setPanel("output");
               }}
             >
-              <Airplay size={18} />
+              <Speaker size={18} />
             </IconButton>
           )}
           <IconButton
@@ -701,7 +701,7 @@ export function PlayerBar() {
             {!localOnly && (
               <section className="output-discovery" aria-busy={devicesLoading}>
                 <div className="output-discovery-header">
-                  <span>{t("remotePlayback")}</span>
+                  <span>{t("remotePlay")}</span>
                   <button
                     type="button"
                     className="output-refresh"
@@ -720,7 +720,7 @@ export function PlayerBar() {
                     <label className="check">
                       <input
                         type="radio"
-                        name="airplay-output"
+                        name="remote-play-output"
                         disabled={!!device.unsupported_reason}
                         checked={selected === device.id}
                         onChange={() => {
@@ -728,7 +728,7 @@ export function PlayerBar() {
                           setSelected(device.id);
                         }}
                       />
-                      <Airplay size={20} />
+                      <Speaker size={20} />
                       {device.name}
                       <span className="help">
                         {[device.type, device.selected && t("currentOutput")]
@@ -740,7 +740,7 @@ export function PlayerBar() {
                           className="help"
                           title={device.unsupported_reason}
                         >
-                          {t("airplayUnsupported")}
+                          {t("remotePlayUnsupported")}
                         </span>
                       )}
                     </label>
@@ -767,15 +767,17 @@ export function PlayerBar() {
                     </div>
                   ) : deviceError ? (
                     <div className="output-discovery-status output-discovery-error">
-                      <Airplay size={20} aria-hidden="true" />
+                      <Speaker size={20} aria-hidden="true" />
                       <div>
                         <p>{t("deviceSearchFailed")}</p>
-                        <small>{deviceError}</small>
+                        <small>
+                          {t(deviceError as TextKey) || deviceError}
+                        </small>
                       </div>
                     </div>
                   ) : !devices.length ? (
                     <div className="output-discovery-status">
-                      <Airplay size={20} aria-hidden="true" />
+                      <Speaker size={20} aria-hidden="true" />
                       <div>
                         <p>{t("noDevices")}</p>
                         <small>{t("noDevicesHint")}</small>

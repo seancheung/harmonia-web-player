@@ -15,8 +15,10 @@ import { errorMessage } from "./errors";
 import type { TextKey } from "./i18n";
 import {
   api,
+  type Capabilities,
   type Conversion,
   defaults,
+  fetchCapabilities,
   formatBytes,
   type RuleSet,
   type Source,
@@ -24,14 +26,6 @@ import {
 import { Select, SelectOption } from "./select";
 import { ThemeToggle } from "./theme-toggle";
 
-interface Capabilities {
-  formats: string[];
-  outputs: string[];
-  bitrates: number[];
-  sampleRates: number[];
-  ffprobe: boolean;
-  airplay: boolean;
-}
 interface Scan {
   running: boolean;
   stopping?: boolean;
@@ -75,7 +69,9 @@ export function SettingsPage() {
     bitrates: [],
     sampleRates: [],
     ffprobe: true,
-    airplay: false,
+    remotePlay: false,
+    remotePlayProtocols: [],
+    remotePlayMaxOutputs: 0,
   });
   const [url, setURL] = useState(prefs.api);
   const [token, setToken] = useState(prefs.token);
@@ -85,7 +81,7 @@ export function SettingsPage() {
     setServerVersion("");
     if (connecting) return;
     const controller = new AbortController();
-    void api<{ version?: string }>(
+    void api<{ version: string }>(
       "/health",
       "GET",
       undefined,
@@ -95,7 +91,7 @@ export function SettingsPage() {
         if (!controller.signal.aborted && typeof version === "string")
           setServerVersion(version.trim());
       })
-      .catch(() => {}); // Version information is optional on older servers.
+      .catch(() => {}); // Connection failures are shown by the connection form.
     return () => controller.abort();
   }, [prefs.api, prefs.token, connecting]);
   async function connect() {
@@ -119,7 +115,7 @@ export function SettingsPage() {
         setCache(c);
         setLimit(c.limit / 1024 ** 3);
       }),
-      api<Capabilities>("/capabilities").then(setCaps),
+      fetchCapabilities().then(setCaps),
     ]);
   }
   useEffect(() => {
@@ -690,8 +686,8 @@ export function SettingsPage() {
               </button>
             </div>
           </section>
-          {caps.airplay && (
-            <ServerPlaybackSettings key={`${prefs.api}|${prefs.token}`} />
+          {caps.remotePlay && (
+            <RemotePlaySettings key={`${prefs.api}|${prefs.token}`} />
           )}
         </section>
       </div>
@@ -991,7 +987,7 @@ interface PlaybackSettings {
   protect: boolean;
   failure: string;
 }
-function ServerPlaybackSettings() {
+function RemotePlaySettings() {
   const { t, notice } = useApp();
   const [settings, setSettings] = useState<PlaybackSettings>({
     gain: "off",
@@ -1038,7 +1034,7 @@ function ServerPlaybackSettings() {
   }
   return (
     <section className="settings-section">
-      <h3>{t("serverPlaybackSettings")}</h3>
+      <h3>{t("remotePlaySettings")}</h3>
       <div className="settings-grid">
         <label htmlFor="server-gain">
           {t("gain")}
@@ -1098,7 +1094,7 @@ function ServerPlaybackSettings() {
         />
         {t("protect")}
       </label>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{t(error as TextKey) || error}</p>}
       <button
         type="button"
         className="secondary"

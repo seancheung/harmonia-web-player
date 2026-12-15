@@ -107,10 +107,13 @@ beforeEach(() => {
   vi.stubGlobal("AudioContext", AudioClock);
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => ({
+    vi.fn(async (url: string, init?: RequestInit) => ({
       ok: true,
       arrayBuffer: async () => new ArrayBuffer(8),
-      json: async () => ({ ok: true }),
+      json: async () =>
+        String(url).endsWith("/played")
+          ? { ok: true, counted: !!JSON.parse(String(init?.body)).qualifiedAt }
+          : { ok: true },
     })),
   );
 });
@@ -845,7 +848,7 @@ describe("player behavior", () => {
 });
 
 describe("local shuffle integration", () => {
-  it("delegates AirPlay shuffle next to the server instead of selecting a random index", async () => {
+  it("delegates Remote Play shuffle next to the server instead of selecting a random index", async () => {
     const p = new Player();
     p.state = {
       ...p.state,
@@ -1000,7 +1003,7 @@ it("receives remote played state even when queue metadata is unchanged", async (
   expect(p.state.queue).toHaveLength(2);
 });
 
-it("does not restart AirPlay when local ReplayGain preferences change", () => {
+it("does not restart Remote Play when local ReplayGain preferences change", () => {
   const p = new Player();
   p.state.remote = true;
   const start = vi.spyOn(p, "startRemote").mockResolvedValue();
@@ -1030,7 +1033,7 @@ it("keeps remote selected through a timeout and resumes polling after reconnect"
   expect(new Player().state.remote).toBe(true);
 });
 
-it("restores local playback when AirPlay is explicitly disabled", async () => {
+it("restores local playback when Remote Play is explicitly disabled", async () => {
   const p = new Player();
   p.add([track("local")]);
   vi.mocked(fetch).mockResolvedValueOnce(response(speaker()));
@@ -1310,51 +1313,73 @@ describe("listening reports", () => {
     });
   });
 
-  it("uses a single compatibility probe and sends only counted plays to old servers", async () => {
+  it("keeps full listening reports after a rejected update without resending a reduced payload", async () => {
     const p = new Player();
-    p.replace([track("a"), track("b")]);
-    await flush();
+    p.replace([track("a"), track("b")], 0, "album", "artist");
+    await vi.advanceTimersByTimeAsync(500);
     vi.mocked(fetch).mockResolvedValueOnce(
       new Response(JSON.stringify({ error: 'json: unknown field "client"' }), {
         status: 400,
       }),
     );
-    await vi.advanceTimersByTimeAsync(4100);
-    const [probe, ...legacy] = reports();
-    expect(probe.client).toBe("web");
-    expect(legacy).toHaveLength(2);
-    for (const s of legacy) {
-      expect(s).toEqual({
-        url: expect.any(String),
+    await vi.advanceTimersByTimeAsync(10000);
+    const all = reports();
+    expect(all.map((s) => [s.url, s.completed])).toEqual([
+      ["/api/tracks/a/played", false],
+      ["/api/tracks/a/played", true],
+      ["/api/tracks/b/played", false],
+      ["/api/tracks/b/played", true],
+    ]);
+    for (const s of all)
+      expect(s).toMatchObject({
         session: expect.any(String),
-        seconds: 2,
-        completed: true,
-        seeked: false,
+        runId: s.session,
+        client: "web",
+        origin: "artist",
+        startedAt: expect.any(Number),
       });
-    }
-    expect(window.dispatchEvent).toHaveBeenCalledTimes(2);
+    expect(all[1].trigger).toBe("manual");
+    expect(all[3].trigger).toBe("auto");
+    expect(window.dispatchEvent).toHaveBeenCalledTimes(1);
   });
 
-  it("sends the queue origin to AirPlay and retries only a rejected unknown field", async () => {
+  it("refreshes the library only when the server confirms a counted play", async () => {
+    const p = new Player();
+    p.replace([track("a")]);
+    await vi.advanceTimersByTimeAsync(500);
+    vi.mocked(fetch).mockResolvedValueOnce(
+      response({ ok: true, counted: false }),
+    );
+    await vi.advanceTimersByTimeAsync(1700);
+    expect(reports().at(-1)).toMatchObject({ completed: true, seconds: 2 });
+    expect(window.dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it("sends one Remote Play start with its queue origin and surfaces a rejection", async () => {
     const p = new Player();
     p.state.remote = true;
+    const error = 'json: unknown field "origin"';
     vi.mocked(fetch)
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ error: 'json: unknown field "origin"' }),
-          { status: 400 },
-        ),
-      )
-      .mockResolvedValueOnce(response({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ error }, { status: 400 }))
       .mockResolvedValueOnce(response(speaker()));
-    await p.startRemote(["remote"], 0, "track", "smartPlaylist");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await p.startRemote(["remote"], 0, "track", "smartPlaylist");
+    } finally {
+      log.mockRestore();
+    }
     const writes = vi
       .mocked(fetch)
       .mock.calls.filter(([, init]) => init?.method === "POST")
       .map(([, init]) => JSON.parse(String(init?.body)));
-    expect(writes).toHaveLength(2);
-    expect(writes[0]).toEqual({ ...writes[1], origin: "smartPlaylist" });
-    expect(writes[1]).not.toHaveProperty("origin");
+    expect(writes).toEqual([
+      expect.objectContaining({
+        action: "start",
+        ids: ["remote"],
+        origin: "smartPlaylist",
+      }),
+    ]);
+    expect(p.state.error).toBe(error);
     expect(reports()).toEqual([]);
   });
 });

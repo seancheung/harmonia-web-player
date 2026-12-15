@@ -99,6 +99,23 @@ export interface Library {
   cacheLimit: number;
   tagSeparators?: string;
 }
+export interface Capabilities {
+  formats: string[];
+  outputs: string[];
+  bitrates: number[];
+  sampleRates: number[];
+  ffprobe: boolean;
+  remotePlay: boolean;
+  remotePlayProtocols: string[];
+  remotePlayMaxOutputs: number;
+}
+export interface RemoteAudioParameters {
+  output: "remote";
+  ruleSet: string;
+  gain: string;
+  preamp: number;
+  protect: boolean;
+}
 export interface Preferences {
   language: "en" | "zh";
   theme: "light" | "dark" | "system";
@@ -223,6 +240,10 @@ export async function api<T>(
   }
   return data;
 }
+export function fetchCapabilities() {
+  return api<Capabilities>("/capabilities");
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -256,6 +277,22 @@ export function mediaURL(
     ...extra,
   });
   return `${p.api}/api/tracks/${t.id}/${type}?${q}`;
+}
+export function audioInfoURL(
+  track: Track,
+  remote: boolean,
+  parameters?: RemoteAudioParameters,
+) {
+  if (track.missing) return "";
+  if (!remote) return mediaURL(track, "audio-info");
+  if (parameters?.output !== "remote") return "";
+  return mediaURL(track, "audio-info", {
+    output: parameters.output,
+    ruleSet: parameters.ruleSet,
+    gain: parameters.gain,
+    preamp: String(parameters.preamp),
+    protect: String(parameters.protect),
+  });
 }
 export const splitMembers = (text: string, extra = "") => [
   ...new Set(

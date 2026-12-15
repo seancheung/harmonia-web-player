@@ -135,7 +135,7 @@ docker compose up -d
 
 To stop them, run `docker compose down`. Keep the deployment directory and project name unchanged so the same data volume is reused. Do not add `--volumes` unless you intend to delete the stored library data. Existing deployments with a different data volume must explicitly reuse that volume; this example does not migrate it.
 
-For AirPlay on Linux, use the [server's host-network Compose example](https://github.com/seancheung/harmonia-server#deploy-both-services-with-docker-compose). Host networking gives the server access to LAN multicast discovery and receiver traffic. The player connects to it through the Docker host gateway.
+For Remote Play on Linux, use the [server's host-network Compose example](https://github.com/seancheung/harmonia-server#deploy-both-services-with-docker-compose). Host networking gives the server access to LAN multicast discovery and receiver traffic. The player connects to it through the Docker host gateway.
 
 ## Features
 
@@ -145,9 +145,9 @@ For AirPlay on Linux, use the [server's host-network Compose example](https://gi
 - Recursive all/any filter groups, full-text metadata comparisons and exact source/folder conditions.
 - Ordinary and smart playlists, atomic batch additions, missing entries, cleanup and cross-page position moves.
 - A persistent player with queue editing, random/repeat modes, progress, volume, lyrics and sleep timers.
-- Browser Web Audio ReplayGain with album fallback, preamp and peak protection. A separate AirPlay server ReplayGain section saves shared server preferences; local preference changes do not affect remote playback.
+- Browser Web Audio ReplayGain with album fallback, preamp and peak protection. The **Remote Play settings** section saves separate ReplayGain preferences on the server for all clients.
 - Server conversion-rule selection and cache/source administration.
-- Native AirPlay 2 device discovery, two-step PIN pairing, single-output selection and remote playback control.
+- Remote Play with AirPlay 1 and AirPlay 2 device discovery, one active output and two-step PIN pairing for compatible AirPlay 2 receivers.
 - English/Simplified Chinese resources, light/dark/system themes and custom colors.
 
 All Chinese source text lives in `src/i18n.ts`. Comments, identifiers and documentation use English.
@@ -158,11 +158,11 @@ Open **Playback report** next to **Recently played**. The default covers the las
 
 Select a day to see individual plays, including repeats, newest first. Longer ranges show monthly totals. Select a month to browse its calendar. The report also shows listening streaks, time of day, weekdays, genres, release decades, first plays and all-time library coverage. Collaborations and multi-genre tracks count once per credited artist or genre.
 
-Track, artist and album rankings include up to 20 entries each. The server ranks them by independent listens. Consecutive automatic repeats in single-track mode form one listen, while each qualifying play still contributes to play counts and history. Manually selecting the same track starts another independent listen. The ranking shows both figures when available. The growth chart compares independent listens, while single-day repeats use actual plays. Older servers display play counts alone.
+Track, artist and album rankings include up to 20 entries each. The server ranks them by independent listens. Consecutive automatic repeats in single-track mode form one listen, while each qualifying play still contributes to play counts and history. Manually selecting the same track starts another independent listen. The ranking shows independent listens and total plays. The growth chart compares independent listens, while single-day repeats use actual plays.
 
 New discoveries are tracks first recorded this period and heard on at least two days. Other lists show tracks played on at least three days and still outside favorites, rediscoveries after at least 90 days, increases over the prior period and single-day repeats. Select a track in a ranking or unfinished album to start playback there. Use the heart to favorite a track or the track menu to play it next or add it to the queue.
 
-The report uses recorded plays from all devices connected to the server. A play counts after 30 seconds of actual listening, or after playing a shorter track through without seeking. Clearing **Recently played** keeps reports, play counts and favorites. Deploy the matching server before the client. The report requires `GET /api/playback-report`.
+The report uses recorded plays from all devices connected to the server. A play counts after 30 seconds of actual listening, or after playing a shorter track through without seeking. Clearing **Recently played** keeps reports, play counts and favorites. The report requires `GET /api/playback-report`.
 
 ## Playback details
 
@@ -176,7 +176,7 @@ Only current/next playback buffers are held; there is no offline cache or servic
 
 iPhone and iPad playback uses a reusable HTML audio element connected through the ReplayGain audio graph, including for smaller files. Pausing retains that element and its source for resuming. Where supported, the player requests an Audio Session of type `playback` and supplies Media Session metadata, artwork, position and transport handlers for system controls. This mobile path does not guarantee sample-accurate gapless transitions. Silent-switch behavior, lock-screen controls and background track advancement still require verification on the target iOS/Safari version.
 
-The browser reports cumulative audio advancement to the configured server on first progress, at the play threshold, after each additional minute, on pause and at the end. Each track start or repeat gets a new session ID. Pause and resume share a session, and neither pauses nor seek distance add listening time. Reports include start and end times, the playback trigger, end reason, repeat and shuffle settings, and the queue source category. Search text and playlist names are excluded. AirPlay reports its own playback on the server.
+The browser reports cumulative audio advancement to the configured server on first progress, at the play threshold, after each additional minute, on pause and at the end. Each track start or repeat gets a new session ID. Pause and resume share a session, and neither pauses nor seek distance add listening time. Reports include start and end times, the playback trigger, end reason, repeat and shuffle settings, and the queue source category. Search text and playlist names are excluded. For Remote Play, the server records listening sessions directly.
 
 Refreshing the same tab preserves the current session when the connection, track, queue index, track revision and position still match. The tab stores session progress and a random connection marker in session storage, with no credentials. Switching servers or credentials in any tab stops local playback and detaches the previous queue.
 
@@ -184,7 +184,7 @@ The browser keeps the latest failed update for up to 50 sessions in memory. Netw
 
 Lyric timestamps follow seeking. The server provides sidecar and embedded lyrics.
 
-Sleep deadlines use wall-clock time, so pausing does not extend them. Finish-current-track takes priority over repeat, and manually choosing another track cancels an end-of-track timer. Browser sleep timers require the page to remain running; independent AirPlay timers are owned by the server.
+Sleep deadlines use wall-clock time, so pausing does not extend them. Finish-current-track takes priority over repeat, and manually choosing another track cancels an end-of-track timer. Browser sleep timers require the page to remain running. The server manages Remote Play timers independently.
 
 ## Project layout
 
@@ -207,32 +207,40 @@ Library screens request only their own server-filtered and paginated data. No fu
 
 GitHub Actions runs `npm ci`, Biome, unit tests, production build and a Docker build entirely from this repository. CI uploads `dist` as an artifact. Pushes to `main` and `v*` tags also publish multi-platform images to `ghcr.io/seancheung/harmonia-web-player`; pull requests only build and test. Publishing an image does not deploy a running site.
 
-Browser FLAC playback and the source/scan/browse flow can be checked against the server's Docker image without personal music. Physical AirPlay 2 playback and PIN pairing still require hardware acceptance tests. The native sender supports one output; session changes are not gapless. Unavailable devices are reported explicitly.
+Browser FLAC playback and the source/scan/browse flow can be checked against the server's Docker image without personal music. Testing Remote Play with AirPlay 1 or AirPlay 2 receivers and testing PIN pairing still require physical hardware. The native sender supports one output. Session changes are not gapless. Unavailable devices are reported explicitly.
 
 
 ### Native multi-value tags
 
-The server preserves repeated Vorbis Comment fields in native FLAC and Ogg Vorbis/Opus files, and null-separated ID3v2.4 text values in MP3 files. Values are exposed as arrays in `tagValues`; existing text fields remain available as semicolon-separated display values for compatible grouping, search and clients. Artist, album artist and genre values are split first at native boundaries, then at semicolons and any extra characters configured in server settings. A slash inside a native value is preserved unless `/` is configured.
+The server preserves repeated Vorbis Comment fields in native FLAC and Ogg Vorbis/Opus files, and null-separated ID3v2.4 text values in MP3 files. The API returns arrays in `tagValues` and uses semicolon-separated text fields for grouping and search. Artist, album artist and genre values are split first at native boundaries, then at semicolons and any extra characters configured in server settings. A slash inside a native value is preserved unless `/` is configured.
 
-The next ordinary library scan rereads metadata created by older versions once, preserving track IDs, favorites and play counts. Music files are not modified. Other tag formats continue to use ffprobe metadata; encrypted ID3 text frames or malformed native metadata produce a scan error and retain the previous library entry. Native metadata reads are bounded to 64 MiB.
+Library scans preserve track IDs, favorites and play counts when refreshing metadata. Music files are not modified. Other tag formats continue to use ffprobe metadata; encrypted ID3 text frames or malformed native metadata produce a scan error and retain the previous library entry. Native metadata reads are bounded to 64 MiB.
 
 ### Waveform seek bar
 
-Enable **Use waveform seek bar** at the end of client appearance settings to replace the regular seek bar with an audio waveform. It is off by default and saved in the current browser. The player keeps the regular bar while loading or if waveform generation is unavailable. Seeking and AirPlay playback remain supported. Update both the server and web player to use this feature.
+Enable **Use waveform seek bar** at the end of client appearance settings to replace the regular seek bar with an audio waveform. It is off by default and saved in the current browser. The player keeps the regular bar while loading or if waveform generation is unavailable. Seeking and Remote Play remain supported.
 
-Playlist list refreshes require `GET /api/playlists?type=all|normal|smart`. The playlist browser requests `all`; the add-to-playlist picker requests `normal` while displaying cached choices immediately. Deploy the updated server before these clients.
+Playlist refreshes use `GET /api/playlists?type=all|normal|smart`. The playlist browser requests `all`. The add-to-playlist picker requests `normal` while displaying cached choices immediately.
 
 
 ## Page cache and bounded playback
 
 Startup fetches `/api/config` and the visible page. Home uses `/api/home`; collection lists, details, search, favorites and history use `/api/browse`. Pages are filtered and sorted on the server before pagination. Playlist pickers use `/api/playlists?type=normal`, without music data or full playlist membership.
 
-Page metadata is persisted per server, token and complete query, limited to 120 entries and approximately 20 MB. Cached content appears immediately, followed by silent ETag revalidation. Failed refreshes retain cached data. Visible clients check `/api/library/version` every 30 seconds and revalidate on returning to the foreground and after mutations. No full-library fallback is used. Audio is streamed, not cached for offline playback.
+Page metadata is persisted per server, token and complete query, limited to 120 entries and approximately 20 MB. Cached content appears immediately, followed by silent ETag revalidation. Failed refreshes retain cached data. Visible clients check `/api/library/version` every 30 seconds and revalidate on returning to the foreground and after mutations. Audio is streamed, not cached for offline playback.
 
-Play all resolves the selection through `/api/queue/query`, capped at **500 tracks by the server**, and fetches metadata for those IDs only for browser playback. Remote playback submits the IDs directly to the server. Selecting a track preserves list order and starts at its index. The queue contains the first 500 playable tracks, or the 500 ending at the selection when it is beyond that range. Manual additions can exceed 500 tracks. Deploy the matching page API server before these clients; legacy servers are not supported by this data path.
+Play all resolves the selection through `/api/queue/query`, capped at **500 tracks by the server**, and fetches metadata for those IDs only for browser playback. Remote Play submits the IDs directly to the server. Selecting a track preserves list order and starts at its index. The queue contains the first 500 playable tracks, or the 500 ending at the selection when it is beyond that range. Manual additions can exceed 500 tracks.
 
-AirPlay keeps its own persistent repeat and shuffle modes; selecting server output reads them without copying local modes, and returning to local restores local modes. Server settings include a separate playback failure policy (Stop by default, or Skip for source/decode failures). Skip stops after all candidates fail; receiver/transport errors always stop. Clients no longer send conversion rules in AirPlay playback commands.
+Track, album and artist artwork comes directly from their API `artwork` fields. Content-addressed `/api/artwork/:revision` URLs share browser cache entries across every reference to the same image. Clients do not request cover metadata per item or derive image URLs from track/album IDs.
+
+## Remote Play
+
+Open **Output** and choose a receiver under **Remote Play**. The server currently supports AirPlay 1 and AirPlay 2. Each device shows its protocol.
+
+Remote Play keeps its own persistent repeat and shuffle modes. Selecting a receiver loads those modes and returning to the browser restores the local modes. Set the failure policy under **Remote Play settings**. Stop is the default. Skip tries the next track after a source or decoding failure and stops after all candidates fail. Receiver and transport errors always stop playback. The server manages conversion rules.
 
 Opening or refreshing the playback device picker reads the current receiver list from the server. The current server output is marked even while the browser is playing locally. Selecting that output joins its shared queue at the current position. Selecting a different receiver switches the server output and keeps its queue, stopped at the beginning. The browser pauses and saves its own queue only after it reads the remote state successfully. Returning to local playback restores the browser queue, position, modes and timer, paused, and leaves the receiver playing. A temporary disconnect keeps the remote output selected until the browser can synchronize again. You can switch back to local playback while offline.
 
-Track, album and artist artwork comes directly from their API `artwork` fields. Content-addressed `/api/artwork/:revision` URLs share browser cache entries across every reference to the same image. Clients do not request cover metadata per item or derive image URLs from track/album IDs.
+Remote Play is enabled by default. Set `HARMONIA_ENABLE_REMOTE_PLAY=false` on the server to turn it off. The server switches `HARMONIA_REMOTE_PLAY_TRACE` and `HARMONIA_REMOTE_PLAY_ARTWORK` control diagnostic logging and sending artwork to the receiver.
+
+`GET /api/capabilities` reports availability, supported protocols and the output limit in `remotePlay`, `remotePlayProtocols` and `remotePlayMaxOutputs`. The player includes the queue origin in each `start` command sent to `POST /api/remote`. Audio info requests use `output=remote` from the `audioParameters.output` field in `GET /api/remote`.

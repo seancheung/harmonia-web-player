@@ -1,7 +1,31 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api, defaults, fetchPlaylists } from "./model";
+import { api, defaults, fetchCapabilities, fetchPlaylists } from "./model";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("reads enabled and disabled Remote Play capabilities", async () => {
+  const enabled = {
+    remotePlay: true,
+    remotePlayProtocols: ["airplay1", "airplay2"],
+    remotePlayMaxOutputs: 1,
+  };
+  const disabled = {
+    remotePlay: false,
+    remotePlayProtocols: [],
+    remotePlayMaxOutputs: 0,
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(enabled))
+    .mockResolvedValueOnce(Response.json(disabled));
+  vi.stubGlobal("fetch", fetch);
+  await expect(fetchCapabilities()).resolves.toMatchObject(enabled);
+  await expect(fetchCapabilities()).resolves.toMatchObject(disabled);
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/capabilities",
+    expect.objectContaining({ method: "GET" }),
+  );
+});
 
 it.each(["", "http://server:8090"])(
   "explains HTML API responses for server %s",
